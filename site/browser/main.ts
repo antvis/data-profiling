@@ -1,15 +1,15 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
-import { renderReport, type ReportOptions, type ReportRun } from '../src/report.js';
-import { collectReportData, type ReportTableData } from '../src/report-data.js';
-import { kind, type ProfileColumn, type ProfilingConnection } from '../src/duckdb.js';
-import { ALL_METRICS } from '../src/metrics.js';
-import type { ProfileResult } from '../src/types.js';
+import { renderReport, type ReportOptions, type ReportRun } from '../../src/report/index.js';
+import { collectReportData, type ReportTableData } from '../../src/report/data.js';
+import { kind, type ProfileColumn, type ProfilingConnection } from '../../src/duckdb.js';
+import { ALL_METRICS } from '../../src/metrics.js';
+import type { ProfileResult } from '../../src/types.js';
 import { fileFormat, plainValue, profileDataset, profileFullDataset, type FullProfileOptions, type PlaygroundOptions } from './profiling.js';
-import sampleSQL from './sample.sql?raw';
-import sampleOptions from './sample-options.json';
-import { version } from '../package.json';
+import sampleSQL from '../samples/orders.sql?raw';
+import sampleOptions from '../samples/orders-options.json';
+import { version } from '../../package.json';
 import './style.css';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;

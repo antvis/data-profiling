@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ALL_METRICS } from 'data_profiling';
-import { createFullProfileHandler } from '../site/full-server.mjs';
-import sampleOptions from '../site/sample-options.json' with { type: 'json' };
+import { createFullProfileHandler } from '../site/server/full-server.mjs';
+import sampleOptions from '../site/samples/orders-options.json' with { type: 'json' };
 
 const officialSite = 'https://data-profiling.antv.vision';
 const python = process.env.PROFILING_PYTHON;

@@ -1,5 +1,5 @@
-import { identifier, kind, nanAsNull, tableSource, type ProfileColumn, type ProfilingConnection } from './duckdb.js';
-import { createProfilingPlan } from './plan.js';
+import { identifier, kind, nanAsNull, tableSource, type ProfileColumn, type ProfilingConnection } from '../duckdb.js';
+import { createProfilingPlan } from '../plan.js';
 
 export interface ReportRow {
   position: number;
@@ -21,6 +21,13 @@ export interface ReportTableData {
     coefficients: readonly (readonly (number | null)[])[];
   };
   timeIndex?: { column: string; kind: 'numeric' | 'date' };
+}
+
+export interface ReportRun {
+  generatedAt: string;
+  libraryVersion: string;
+  durationMs?: number;
+  configuration?: Record<string, unknown>;
 }
 
 export interface ReportDataOptions {

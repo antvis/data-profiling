@@ -1,10 +1,11 @@
-import { identifier, kind, nanAsNull, tableSource, type ProfileColumn, type ProfilingConnection } from '../src/duckdb.js';
-import { createProfilingPlan, type MetricConfig } from '../src/plan.js';
-import { additionalMetricIds } from '../src/metrics.js';
-import { nativeDistributions } from '../src/distributions.js';
-import type { ProfileOptions } from '../src/profile.js';
-import type { ReportTableData } from '../src/report-data.js';
-import { scalar, type ProfileResult } from '../src/types.js';
+import { identifier, kind, type ProfileColumn, type ProfilingConnection } from '../../src/duckdb.js';
+import { createProfilingPlan, type MetricConfig } from '../../src/plan.js';
+import { additionalMetricIds } from '../../src/metrics.js';
+import { nativeDistributions } from '../../src/distributions.js';
+import { duplicateGroupStatistics, pearsonCorrelations } from '../../src/native-statistics.js';
+import type { ProfileOptions } from '../../src/profile.js';
+import type { ReportTableData } from '../../src/report/data.js';
+import type { ProfileResult } from '../../src/types.js';
 
 export interface PlaygroundOptions {
   mode: 'overview' | 'detailed';
@@ -97,22 +98,11 @@ export async function profileDataset(
     new Map(['numeric_histogram', ...(options.mode === 'detailed' ? ['quantiles'] : [])].map((id) => [id, true])),
     { bins: options.bins, maxBins: 50 });
   rows.push(...distributions.results);
-  const source = tableSource(table);
-  const duplicates = (await connection.runAndReadAll(
-    `SELECT count(*)::VARCHAR AS n FROM (SELECT 1 FROM ${source} GROUP BY ${columns.map(nanAsNull).join(', ')} HAVING count(*) > 1)`
-  )).getRowObjectsJson()[0];
-  rows.push({ protocol_version: 1, table_name: table, columns: [], metric: 'duplicate_group_count', parameters: {}, value: scalar('integer', duplicates.n) });
+  rows.push(...await duplicateGroupStatistics(connection, table, columns, ['duplicate_group_count']));
   if (options.correlations) {
     // shortcut: browser correlations cover 20 numeric columns; add column selection for wider inputs.
-    const numeric = columns.filter((column) => kind(column.type) === 'numeric').slice(0, 20);
-    const pairs = numeric.flatMap((a, i) => numeric.slice(i + 1).map((b) => [a.name, b.name]));
-    if (pairs.length) {
-      const row = (await connection.runAndReadAll(`SELECT ${pairs.map(([a, b], i) =>
-        `corr(${identifier(a)}, ${identifier(b)}) FILTER (WHERE isfinite(${identifier(a)}) AND isfinite(${identifier(b)})) AS p${i}`
-      ).join(', ')} FROM ${source}`)).getRowObjectsJson()[0];
-      pairs.forEach((pair, i) => rows.push({ protocol_version: 1, table_name: table, columns: pair,
-        metric: 'pearson_r', parameters: {}, value: scalar('number', row[`p${i}`]) }));
-    }
+    const numeric = columns.filter((column) => kind(column.type) === 'numeric').slice(0, 20).map(({ name }) => name);
+    rows.push(...await pearsonCorrelations(connection, table, numeric));
   }
   return rows;
 }

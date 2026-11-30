@@ -6,7 +6,7 @@ import { DuckDBInstance } from '@duckdb/node-api';
 import { collectReportData, profile } from 'data_profiling';
 
 const siteOrigin = 'https://data-profiling.antv.vision';
-const sampleFileRoot = fileURLToPath(new URL('./sample-files/', import.meta.url));
+const sampleFileRoot = fileURLToPath(new URL('../samples/files/', import.meta.url));
 const maxFileBytes = 20 * 1024 * 1024;
 const maxRequestBytes = maxFileBytes + 256 * 1024;
 const readers = {
@@ -62,7 +62,7 @@ async function profileForm(form, { python, fileRoot: uploadedFileRoot }) {
       await writeFile(input, new Uint8Array(await dataset.arrayBuffer()));
       await connection.run(`CREATE TABLE input AS SELECT * FROM ${readers[format]}`, [input]);
     } else {
-      await connection.run(await readFile(new URL('./sample.sql', import.meta.url), 'utf8'));
+      await connection.run(await readFile(new URL('../samples/orders.sql', import.meta.url), 'utf8'));
     }
     const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")).getRowObjectsJson();
     if (!columns.length || columns.length > 200) throw new Error('请提供包含 1–200 列的数据。');
@@ -126,7 +126,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (fileRoot && !(await stat(fileRoot)).isDirectory()) throw new Error('请指定一个文件目录。');
   const { preview } = await import('vite');
   const server = await preview({
-    configFile: fileURLToPath(new URL('./vite.config.ts', import.meta.url)),
+    configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
     preview: { host: '127.0.0.1', port: 5174, strictPort: true, cors: false, allowedHosts: [] },
     plugins: [{
       name: 'local-full-profiling',

@@ -1,6 +1,6 @@
 {
   "name": "data_profiling",
-  "version": "0.5.0",
+  "version": "0.0.1",
   "type": "module",
   "description": "DuckDB-backed data profiling primitives for AVA",
   "main": "./dist/index.js",
@@ -11,14 +11,15 @@
       "default": "./dist/index.js"
     },
     "./report": {
-      "types": "./dist/report.d.ts",
-      "default": "./dist/report.js"
+      "types": "./dist/report/index.d.ts",
+      "default": "./dist/report/index.js"
     }
   },
   "files": [
     "dist",
     "python-requirements.txt",
     "docs/metrics.md",
+    "docs/metric-support.md",
     "docs/ava.md",
     "examples/ava.mjs",
     "THIRD_PARTY_NOTICES.md"
@@ -35,7 +36,7 @@
     "bench:algorithms": "npm run build && node benchmarks/algorithms.mjs",
     "dev:site": "vite --config site/vite.config.ts",
     "build:site": "tsc -p site/tsconfig.json && vite build --config site/vite.config.ts",
-    "full:site": "npm run build && npm run build:site && node site/full-server.mjs"
+    "full:site": "npm run build && npm run build:site && node site/server/full-server.mjs"
   },
   "devDependencies": {
     "@duckdb/duckdb-wasm": "1.32.0",

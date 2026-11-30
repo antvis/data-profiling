@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { collectReportData, profile } from 'data_profiling';
 import { renderReport } from 'data_profiling/report';
@@ -31,7 +32,8 @@ try {
   };
   const results = await profile(connection, '订单', columns, settings);
   const tableData = await collectReportData(connection, '订单', columns, settings);
-  const output = process.argv[2] ?? 'orders-report.html';
+  const output = process.argv[2] ?? 'artifacts/orders-report.html';
+  if (process.argv[2] === undefined) await mkdir(dirname(output), { recursive: true });
   await writeFile(output, renderReport(results, {
     title: '订单数据画像', language: 'zh-CN', tableData: [tableData],
     run: { generatedAt: new Date().toISOString(), libraryVersion: packageMetadata.version, durationMs: performance.now() - started, configuration: settings },

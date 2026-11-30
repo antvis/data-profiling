@@ -5,5 +5,5 @@ export type { MetricValue, ProfileResult, ProfileSkip, ProfileDiagnostics } from
 export { profile } from './profile.js';
 export { ALL_METRICS, BASIC_METRICS } from './metrics.js';
 export type { ProfileOptions } from './profile.js';
-export { collectReportData } from './report-data.js';
-export type { ReportDataOptions, ReportRow, ReportTableData } from './report-data.js';
+export { collectReportData } from './report/data.js';
+export type { ReportDataOptions, ReportRow, ReportTableData } from './report/data.js';

@@ -1,10 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { identifier, kind, literal, nanAsNull, tableSource, validateProfilingTarget, type ProfileColumn, type ProfilingConnection } from './duckdb.js';
+import { identifier, kind, literal, tableSource, validateProfilingTarget, type ProfileColumn, type ProfilingConnection } from './duckdb.js';
 import { createProfilingPlan, type MetricConfig, type ProfilingOptions } from './plan.js';
 import { ALL_METRICS, metricFamilies, nativeMetricIds } from './metrics.js';
 import { nativeDistributions } from './distributions.js';
+import { duplicateGroupMetrics, duplicateGroupStatistics, pearsonCorrelations } from './native-statistics.js';
 import { runPythonWorker } from './python-worker.js';
 import { scalar, type MetricValue, type ProfileResult } from './types.js';
 
@@ -255,28 +256,8 @@ export async function profile(
       append(metric, output, [column.name]);
     }
   }
-  // Duplicate groups compare the requested columns and normalize NaN to NULL before grouping.
-  const duplicates = ['duplicate_group_count', 'duplicate_group_rate', 'duplicate_group_row_count'].filter((metric) =>
-    requested.has(metric)
-  );
-  if (duplicates.length) {
-    const fields = columns.map(nanAsNull);
-    const group = fields.length
-      ? `SELECT count(*) AS n FROM ${source} GROUP BY ${fields.join(', ')} HAVING count(*) > 1`
-      : 'SELECT 0 AS n WHERE false';
-    const row = (
-      await connection.runAndReadAll(
-        `SELECT count(*) AS n${
-          requested.has('duplicate_group_row_count') ? ', coalesce(list(n ORDER BY n DESC), []) AS groups' : ''
-        }, (SELECT count(*) FROM ${source}) AS total FROM (${group})`
-      )
-    ).getRowObjectsJson()[0];
-    if (requested.has('duplicate_group_count')) append('duplicate_group_count', integer(row.n));
-    if (requested.has('duplicate_group_rate'))
-      append('duplicate_group_rate', number(Number(row.total) ? Number(row.n) / Number(row.total) : 0));
-    if (requested.has('duplicate_group_row_count'))
-      append('duplicate_group_row_count', { type: 'list', value: (row.groups as unknown[]).map(integer) });
-  }
+  const duplicates = duplicateGroupMetrics.filter((metric) => requested.has(metric));
+  results.push(...await duplicateGroupStatistics(connection, tableName, columns, duplicates));
   // Schedule only applicable grouped algorithms whose results DuckDB has not already supplied.
   const tasks: { column: ProfileColumn; role: string; metrics: string[]; path?: string }[] = [];
   for (const column of columns) {
@@ -301,24 +282,8 @@ export async function profile(
     if (type !== 'unknown' && metrics.length) tasks.push({ column, role: type, metrics });
   }
   if (requested.has('pearson_r')) {
-    // Each pair uses rows where both values are finite and stays inside DuckDB.
-    const numeric = columns.filter((column) => ['numeric', 'timeseries'].includes(role(column, options)));
-    const pairs = numeric.flatMap((a, index) => numeric.slice(index + 1).map((b) => [a, b] as const));
-    if (pairs.length) {
-      const sql = pairs.map(([a, b], index) => {
-        const left = identifier(a.name);
-        const right = identifier(b.name);
-        return `corr(${left}, ${right}) FILTER (WHERE isfinite(${left}) AND isfinite(${right})) AS p${index}`;
-      }).join(', ');
-      const row = (await connection.runAndReadAll(`SELECT ${sql} FROM ${source}`)).getRowObjectsJson()[0];
-      pairs.forEach(([a, b], index) =>
-        append(
-          'pearson_r',
-          row[`p${index}`] == null ? { type: 'null', value: null } : number(Number(row[`p${index}`])),
-          [a.name, b.name]
-        )
-      );
-    }
+    const numeric = columns.filter((column) => ['numeric', 'timeseries'].includes(role(column, options))).map(({ name }) => name);
+    for (const correlation of await pearsonCorrelations(connection, tableName, numeric)) results.push(correlation);
   }
   // The same eligibility rules govern whether a pairwise metric runs and which columns it exports.
   const pairColumns = (metric: string) => columns.filter((column) => {

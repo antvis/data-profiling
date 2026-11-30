@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileFormat, plainValue, profileDataset, MAX_FILE_BYTES } from '../site/profiling.js';
+import { fileFormat, plainValue, profileDataset, MAX_FILE_BYTES } from '../site/browser/profiling.js';
 import { openFixture } from './fixture.js';
-import type { ProfileColumn } from 'data_profiling';
+import { profile, type ProfileColumn } from 'data_profiling';
 
 test('browser profiling reuses native plans and changes output with report configuration', async (t) => {
   const connection = await openFixture(t);
@@ -17,6 +17,24 @@ test('browser profiling reuses native plans and changes output with report confi
   assert.ok(detailed.some((row) => row.metric === 'skewness'));
   assert.ok(detailed.some((row) => row.metric === 'quantiles'));
   assert.ok(detailed.some((row) => row.metric === 'numeric_histogram' && row.parameters.bins === 20));
+});
+
+test('browser and Node share duplicate and Pearson results within the browser column limit', async (t) => {
+  const connection = await openFixture(t);
+  const extraColumns = Array.from({ length: 19 }, (_, i) => `x${i + 2}`);
+  await connection.run(`CREATE TABLE metric_parity AS SELECT x, y, ${extraColumns.map((name) => `x AS ${name}`).join(', ')}
+    FROM (VALUES (1.0::DOUBLE, 2.0::DOUBLE), (2.0, 4.0), (3.0, 'Infinity'::DOUBLE), ('NaN'::DOUBLE, 10.0), (NULL, 10.0)) t(x, y)`);
+  const columns = ['x', 'y', ...extraColumns].map((name) => ({ name, type: 'DOUBLE' }));
+  const metrics = ['duplicate_group_count', 'pearson_r'];
+  const native = await profile(connection, 'metric_parity', columns, { metrics });
+  const browser = (await profileDataset(connection, 'metric_parity', columns, { mode: 'overview', bins: 10, correlations: true }))
+    .filter((row) => metrics.includes(row.metric));
+
+  assert.equal(native.filter((row) => row.metric === 'pearson_r').length, 210);
+  assert.equal(browser.filter((row) => row.metric === 'pearson_r').length, 190);
+  assert.deepEqual(browser, native.filter((row) => !row.columns.includes('x20')));
+  assert.deepEqual(browser[0].value, { type: 'integer', value: '1' });
+  assert.deepEqual(browser.find((row) => row.columns.join(',') === 'x,y')?.value, { type: 'number', value: 1 });
 });
 
 test('browser transport retains exact integers and decimals and handles prototype-like fields', async (t) => {
