@@ -1,5 +1,5 @@
 import { posix, win32 } from 'node:path';
-import * as metricIds from '../metrics.js';
+import * as metricIds from './dictionary.js';
 import type { MetricValue } from '../types.js';
 import { addCount, compare, frequencies, histogram, histogramValue, integer, object, string, type HistogramOptions } from './values.js';
 

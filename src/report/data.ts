@@ -1,5 +1,5 @@
 import { columnKind, nanAsNull, quoteIdentifier, readRows, tableSource, type DuckDBColumn, type DuckDBConnection } from '../duckdb.js';
-import { createProfilingPlan } from '../profile.js';
+import { createProfilingPlan } from '../metrics/aggregates.js';
 
 export interface ReportRow {
   position: number;

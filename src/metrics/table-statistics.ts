@@ -5,9 +5,9 @@ import {
   tableSource,
   type DuckDBColumn,
   type DuckDBConnection,
-} from './duckdb.js';
-import * as metricIds from './metrics.js';
-import { scalar, type MetricValue, type ProfileResult } from './types.js';
+} from '../duckdb.js';
+import { scalar, type MetricValue, type ProfileResult } from '../types.js';
+import * as metricIds from './dictionary.js';
 
 export function tableSizeSql(
   tableName: string,

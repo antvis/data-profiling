@@ -1,7 +1,7 @@
 import type { BigIntStats } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import * as metricIds from '../metrics.js';
+import * as metricIds from './dictionary.js';
 import type { MetricValue } from '../types.js';
 import { addCount, compare, frequencies, histogram, histogramValue, integer, list, number, object, string, undefinedValue, type HistogramOptions } from './values.js';
 

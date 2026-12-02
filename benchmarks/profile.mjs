@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { ALL_METRICS } from 'data_profiling';
 import { readRows, readTableColumns } from 'data_profiling/duckdb';
-import { createProfilingPlan } from '../dist/profile.js';
+import { createProfilingPlan } from '../dist/metrics/aggregates.js';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 0, 'row count must be a positive safe integer');

@@ -5,9 +5,9 @@ import {
   temporalKind,
   timestampNanosecondsSql,
   type columnKind,
-} from './duckdb.js';
-import * as metricIds from './metrics.js';
-import type { MetricValue } from './types.js';
+} from '../duckdb.js';
+import type { MetricValue } from '../types.js';
+import * as metricIds from './dictionary.js';
 
 type ColumnInput = {
   value: string;

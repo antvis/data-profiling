@@ -11,10 +11,10 @@ import {
   temporalTextSql,
   type DuckDBColumn,
   type DuckDBConnection,
-} from './duckdb.js';
-import * as metricIds from './metrics.js';
-import type { ColumnWithRole } from './options.js';
-import { scalar, type MetricValue, type ProfileResult } from './types.js';
+} from '../duckdb.js';
+import type { ColumnWithRole } from '../options.js';
+import { scalar, type MetricValue, type ProfileResult } from '../types.js';
+import * as metricIds from './dictionary.js';
 
 export function topValuesSql(source: string, column: string, limit: number, maxDistinctRatio: number) {
   const distinct = `count(DISTINCT ${column})`;

@@ -3,7 +3,7 @@ import FFT from 'fft.js';
 import { inverse, Matrix, QrDecomposition, SingularValueDecomposition } from 'ml-matrix';
 import { Decimal } from 'decimal.js';
 import { isDecimalType, isFloatingPointType, temporalKind } from '../duckdb.js';
-import * as metricIds from '../metrics.js';
+import * as metricIds from './dictionary.js';
 import { scalar, type MetricValue } from '../types.js';
 import { numericRole, type Series } from './correlations.js';
 import { parseDate, timestamp } from './dates.js';

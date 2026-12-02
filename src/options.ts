@@ -1,5 +1,5 @@
 import { columnKind, type DuckDBColumn, type DuckDBConnection } from './duckdb.js';
-import * as metricIds from './metrics.js';
+import * as metricIds from './metrics/dictionary.js';
 import type { ProfileSkip } from './types.js';
 
 export type MetricConfig = string | { id: string; [option: string]: unknown };

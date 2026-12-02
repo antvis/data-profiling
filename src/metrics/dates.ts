@@ -1,4 +1,4 @@
-import * as metricIds from '../metrics.js';
+import * as metricIds from './dictionary.js';
 import { scalar, type MetricValue } from '../types.js';
 import { addCount, histogram, histogramValue, integer, number, undefinedValue, type HistogramOptions } from './values.js';
 

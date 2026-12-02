@@ -8,12 +8,22 @@ import {
   tableSource,
   type DuckDBColumn,
   type DuckDBConnection,
-} from './duckdb.js';
-import { CHI_SQUARED_P_VALUE, CHI_SQUARED_STATISTIC, NUMERIC_HISTOGRAM, QUANTILES, dictionary } from './metrics.js';
-import type { ProfileOptions } from './options.js';
-import { scalar, type MetricValue, type ProfileResult } from './types.js';
+} from '../duckdb.js';
+import type { ProfileOptions } from '../options.js';
+import { scalar, type MetricValue, type ProfileResult } from '../types.js';
+import { CHI_SQUARED_P_VALUE, CHI_SQUARED_STATISTIC, NUMERIC_HISTOGRAM, QUANTILES, dictionary } from './dictionary.js';
 
 const chiSquareMetrics = Object.keys(dictionary.column.chiSquare);
+
+export interface ChiSquareTest {
+  column: string;
+  statistic: number;
+  dof: number;
+}
+
+export function usesExactQuantiles(type: string) {
+  return isDecimalType(type) || isWideIntegerType(type);
+}
 
 export function chiSquareStatistic(counts: readonly (number | string | bigint)[]) {
   const total = counts.reduce<number>((sum, count) => sum + Number(count), 0);
@@ -36,7 +46,7 @@ export function planDistributions(
     ? columns.filter(({ type }) => columnKind(type) === 'numeric')
     : [];
   // Exact decimal and wide-integer interpolation uses grouped values in Node.js.
-  const quantileColumns = quantiles ? numeric.filter(({ type }) => !isDecimalType(type) && !isWideIntegerType(type)) : [];
+  const quantileColumns = quantiles ? numeric.filter(({ type }) => !usesExactQuantiles(type)) : [];
   const histogramColumns = histogram || chi ? numeric : [];
   const points = options.quantiles ?? [0.05, 0.25, 0.5, 0.75, 0.95];
   const aggregates: Record<string, string> = {};
@@ -57,8 +67,7 @@ export function planDistributions(
   return { aggregates, quantileColumns, histogramColumns, points, histogram, chi, requested, options };
 }
 
-/** Return native results and chi-square inputs for the specialized stage. */
-export async function nativeDistributions(
+export async function numericDistributions(
   connection: DuckDBConnection,
   tableName: string,
   plan: ReturnType<typeof planDistributions>,
@@ -66,12 +75,9 @@ export async function nativeDistributions(
 ) {
   const { quantileColumns, histogramColumns, points, histogram, chi, requested, options } = plan;
   const results: ProfileResult[] = [];
-  const completed = new Map<string, Set<string>>();
-  const chiTests: { column: string; statistic: number; dof: number }[] = [];
+  const chiTests: ChiSquareTest[] = [];
   const emit = (column: string, metric: string, value: MetricValue, parameters: Record<string, unknown> = {}) => {
     results.push({ protocol_version: 1, table_name: tableName, columns: [column], metric, parameters, value });
-    if (!completed.has(column)) completed.set(column, new Set());
-    completed.get(column)!.add(metric);
   };
   quantileColumns.forEach(({ name }, index) => {
     const values = meta[`q${index}`] as (number | string)[] | null;
@@ -130,14 +136,10 @@ export async function nativeDistributions(
       const { total, statistic, dof } = chiSquareStatistic(counts);
       if (requested.has(CHI_SQUARED_STATISTIC))
         emit(job.column.name, CHI_SQUARED_STATISTIC, { type: 'number', value: statistic });
-      // The specialized stage computes the p-value from the statistic and degrees of freedom alone.
       if (requested.has(CHI_SQUARED_P_VALUE)) {
         if (total) chiTests.push({ column: job.column.name, statistic, dof });
         else emit(job.column.name, CHI_SQUARED_P_VALUE, { type: 'number', value: 0 });
       }
-      if (!completed.has(job.column.name)) completed.set(job.column.name, new Set());
-      for (const metric of chiSquareMetrics)
-        completed.get(job.column.name)!.add(metric);
     } else {
       const total = counts.reduce((sum, count) => sum + Number(count), 0);
       emit(
@@ -161,5 +163,5 @@ export async function nativeDistributions(
       );
     }
   }
-  return { results, completed, chiTests };
+  return { results, chiTests };
 }

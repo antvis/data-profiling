@@ -21,9 +21,9 @@
     "./package.json": "./package.json"
   },
   "imports": {
-    "#specialized": {
-      "browser": "./dist/specialized/browser.js",
-      "default": "./dist/specialized/profile.js"
+    "#metric-runtime": {
+      "browser": "./dist/metrics/browser.js",
+      "default": "./dist/metrics/node.js"
     }
   },
   "files": [

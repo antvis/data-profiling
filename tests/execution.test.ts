@@ -14,7 +14,7 @@ import {
   type ProfileResult,
   type MetricValue,
 } from 'data_profiling';
-import { createProfilingPlan } from '../src/profile.js';
+import { createProfilingPlan } from '../src/metrics/aggregates.js';
 import { openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
@@ -264,6 +264,46 @@ test('summaries, quantiles, histogram metadata and Pearson share one aggregate q
   assert.deepEqual(get(rows, 'row_count'), integer('5'));
   const correlation = rows.find(({ metric }) => metric === 'pearson_r')?.value;
   assert.ok(correlation?.type === 'number' && Math.abs(Number(correlation.value) - 1) < 1e-14);
+});
+
+test('mixed metric requests route quantiles by column type and run dependent calculations in order', async (t) => {
+  const c = await openFixture(t);
+  await c.run(`CREATE TABLE metric_routes AS SELECT * FROM (VALUES
+    (1::DOUBLE, 1.25::DECIMAL(20,2), 'a'), (2, 1.75, 'a'),
+    (3, 2.25, 'bb'), (4, 2.75, 'a')) t(n, d, category)`);
+  const queries: string[] = [];
+  const rows = await profile({
+    connection: {
+      run: async () => { throw new Error('Unexpected export'); },
+      runAndReadAll: (sql) => { queries.push(sql); return c.runAndReadAll(sql); },
+    },
+    table: 'metric_routes',
+    columns: await readTableColumns(c, 'metric_routes'),
+    metrics: ['chi_squared_p_value', 'is_nondecreasing', 'quantiles', 'length_counts', 'row_count', 'chi_squared_statistic'],
+    quantiles: [0.5],
+    orderBy: ['n'],
+  });
+  assert.equal(queries.length, 5);
+  assert.match(queries[0], /count\(\*\).*quantile_cont/s);
+  assert.match(queries[1], /histogram\(/);
+  assert.match(queries[2], /"d".*GROUP BY 1/);
+  assert.match(queries[3], /"category".*GROUP BY 1/);
+  assert.match(queries[4], /ORDER BY "n"/);
+
+  assert.deepEqual(
+    rows.filter(({ metric }) => metric === 'quantiles').map(({ columns, value }) => [columns[0], value]),
+    [
+      ['n', { type: 'object', value: { '0.5': number(2.5) } }],
+      ['d', { type: 'object', value: { '0.5': { type: 'decimal', value: '2.000' } } }],
+    ],
+  );
+  assert.deepEqual(
+    rows.filter(({ metric }) => metric === 'chi_squared_p_value').map(({ columns }) => columns[0]),
+    ['n', 'd', 'category'],
+  );
+  const pValue = get(rows, 'chi_squared_p_value', 'category');
+  assert.ok(pValue?.type === 'number' && Math.abs(Number(pValue.value) - 0.317310507862914) < 1e-12);
+  assert.equal(rows.at(-1)?.metric, 'is_nondecreasing');
 });
 
 test('shallow memory estimates use counts without reading raw rows', async (t) => {

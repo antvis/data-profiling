@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { dictionary, type MetricConfig, type MetricValue, type ProfileResult } from 'data_profiling';
 import { mergeAggregateQuery, readRows, readTableColumns, type DuckDBConnection } from 'data_profiling/duckdb';
-import { createProfilingPlan } from '../src/profile.js';
+import { createProfilingPlan } from '../src/metrics/aggregates.js';
 import { columns, openFixture } from './fixture.js';
 
 test('merged aggregates preserve aliases and return one row for an empty source', async (t) => {
@@ -65,9 +65,9 @@ test('metric families describe measurements independently of the single-query pl
   const selected = [{ name: 'channel', type: 'VARCHAR' }];
   const plan = createProfilingPlan('sample', selected, { metrics: ['min_length'] });
   assert.equal(plan.metrics[0]?.metric, 'min_length');
-  const specialized = createProfilingPlan('sample', selected, { metrics: ['length_histogram'] });
-  assert.equal(specialized.sql, '');
-  assert.deepEqual(specialized.decodeWithDiagnostics({}), { results: [], skipped: [] });
+  const lengthHistogram = createProfilingPlan('sample', selected, { metrics: ['length_histogram'] });
+  assert.equal(lengthHistogram.sql, '');
+  assert.deepEqual(lengthHistogram.decodeWithDiagnostics({}), { results: [], skipped: [] });
 });
 
 test('table missingness handles a wide schema and counts NaN in extended mode', async (t) => {

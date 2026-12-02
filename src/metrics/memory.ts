@@ -9,7 +9,7 @@ import {
   type DuckDBColumn,
   type DuckDBConnection,
 } from '../duckdb.js';
-import { COLUMN_MEMORY_BYTES, MEAN_ROW_MEMORY_BYTES, TABLE_MEMORY_BYTES } from '../metrics.js';
+import { COLUMN_MEMORY_BYTES, MEAN_ROW_MEMORY_BYTES, TABLE_MEMORY_BYTES } from './dictionary.js';
 import type { MetricValue } from '../types.js';
 import type { Series } from './correlations.js';
 import { integer, number } from './values.js';

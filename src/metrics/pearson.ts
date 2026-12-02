@@ -1,7 +1,7 @@
-import { quoteIdentifier } from './duckdb.js';
-import { PEARSON_R } from './metrics.js';
-import type { ColumnWithRole } from './options.js';
-import { scalar, type ProfileResult } from './types.js';
+import { quoteIdentifier } from '../duckdb.js';
+import type { ColumnWithRole } from '../options.js';
+import { scalar, type ProfileResult } from '../types.js';
+import { PEARSON_R } from './dictionary.js';
 
 export function planPearson(
   columns: readonly ColumnWithRole[],

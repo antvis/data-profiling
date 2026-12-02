@@ -1,5 +1,5 @@
 import { ndtr } from './probability.js';
-import * as metricIds from '../metrics.js';
+import * as metricIds from './dictionary.js';
 import type { MetricValue } from '../types.js';
 import { number, undefinedValue } from './values.js';
 
