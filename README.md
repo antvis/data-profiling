@@ -17,7 +17,7 @@ Save the example as `profile-orders.mjs` in the repository root and run `node pr
 ```js
 import { writeFile } from 'node:fs/promises';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile } from 'data_profiling';
+import { profile } from 'data_profiling';
 import { renderReport } from 'data_profiling/report';
 
 const database = await DuckDBInstance.create(':memory:');
@@ -34,17 +34,10 @@ try {
     ) AS sample(order_id, amount, channel)
   `);
 
-  const table = 'orders';
-  const columns = (await connection.runAndReadAll(
-    'SELECT name, type FROM pragma_table_info(?) ORDER BY cid', [table],
-  )).getRowObjectsJson();
-  const orderBy = ['order_id'];
-  const results = await profile({ connection, table, columns, orderBy });
-  const tableData = await collectReportData(connection, table, columns, { orderBy });
+  const results = await profile({ connection, table: 'orders', orderBy: ['order_id'] });
   await writeFile('orders-report.html', renderReport(results, {
     title: 'Orders profile',
     language: 'en-US',
-    tableData: [tableData],
   }));
 } finally {
   connection?.closeSync();
@@ -52,7 +45,7 @@ try {
 }
 ```
 
-Open `orders-report.html` in a browser.
+Open `orders-report.html` in a browser. `renderReport()` takes the records from `profile()` and optional display settings for the title, theme, and language.
 
 ## Single-table parameters
 

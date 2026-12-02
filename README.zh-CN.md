@@ -17,7 +17,7 @@ npm install
 ```js
 import { writeFile } from 'node:fs/promises';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile } from 'data_profiling';
+import { profile } from 'data_profiling';
 import { renderReport } from 'data_profiling/report';
 
 const database = await DuckDBInstance.create(':memory:');
@@ -34,17 +34,10 @@ try {
     ) AS sample(order_id, amount, channel)
   `);
 
-  const table = 'orders';
-  const columns = (await connection.runAndReadAll(
-    'SELECT name, type FROM pragma_table_info(?) ORDER BY cid', [table],
-  )).getRowObjectsJson();
-  const orderBy = ['order_id'];
-  const results = await profile({ connection, table, columns, orderBy });
-  const tableData = await collectReportData(connection, table, columns, { orderBy });
+  const results = await profile({ connection, table: 'orders', orderBy: ['order_id'] });
   await writeFile('orders-report.html', renderReport(results, {
     title: '订单画像',
     language: 'zh-CN',
-    tableData: [tableData],
   }));
 } finally {
   connection?.closeSync();
@@ -52,7 +45,7 @@ try {
 }
 ```
 
-用浏览器打开 `orders-report.html` 查看报告。
+用浏览器打开 `orders-report.html` 查看报告。`renderReport()` 接收 `profile()` 返回的指标，以及可选的标题、主题和语言。
 
 ## 单表画像参数
 

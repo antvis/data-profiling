@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ALL_METRICS, profile, type MetricValue, type ProfileResult } from 'data_profiling';
-import { collectReportData, renderReport, type ReportOptions } from 'data_profiling/report';
+import { renderReport, type ReportOptions } from 'data_profiling/report';
 import { openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
@@ -30,7 +30,7 @@ test('report subpath renders actual native results without changing or recomputi
   assert.match(html, /class="histogram-plot"/);
   assert.match(html, /Missing values by column/);
   assert.match(html, /Pearson r/);
-  assert.match(html, /Data quality observations/);
+  assert.match(html, /<h3>Table details<\/h3>/);
   assert.match(html, /class="bars"/);
   assert.deepEqual(results, before);
   assert.equal(html, renderReport(results, { title: '订单画像', theme: 'auto', ...english }));
@@ -164,7 +164,7 @@ test('text columns prioritize a bounded word cloud and preserve the full word co
   assert.ok(html.indexOf(cloud) < html.indexOf('Length histogram'));
 });
 
-test('table insights use supplied statistics and rank distinct pairs by coefficient strength', () => {
+test('table charts display the supplied types, missing rates and pair coefficients', () => {
   const html = renderReport([
     row('row_count', integer('10')),
     row('missing_cell_count', integer('5')),
@@ -173,53 +173,33 @@ test('table insights use supplied statistics and rank distinct pairs by coeffici
     row('duplicate_group_count', integer('3')),
     row('duplicate_group_row_count', list(integer('3'), integer('2'), integer('2'))),
     row('missing_count', integer('1'), ['size']),
+    row('missing_rate', number(0.2), ['size']),
     row('missing_count', integer('4'), ['photo']),
+    row('missing_rate', number(0.375), ['photo']),
     row('image_dimension_counts', list(object({ value: list(integer('200'), integer('100')), count: integer('6') })), ['photo']),
     row('pearson_r', number(0.45), ['size', 'photo']),
     row('spearman_rho', number(-0.97), ['photo', 'size']),
     row('auto_correlation', number(0.62), ['size', 'other']),
     row('custom_pair_score', number(1), ['photo', 'other']),
   ], english);
-  assert.match(html, /12 metric IDs · 13 result records/);
+  assert.match(html, /13 metric IDs · 15 result records/);
   assert.match(html, /class="overview-note">25%/);
   assert.match(html, /class="type-track"[^>]*><span[^>]*><\/span><span/);
   assert.match(html, /class="size-dot"[^>]*title="200 × 100 · 6"/);
-  assert.match(html, /<h3>Duplicate data<\/h3>[\s\S]*?<li>\s*<span[^>]*>2 rows<\/span>\s*<span[^>]*title="2"/);
-  const ranking = html.slice(html.indexOf('class="strongest-pairs"'), html.indexOf('class="correlation-methods"'));
-  assert.equal((ranking.match(/--strength:/g) ?? []).length, 2);
-  assert.ok(ranking.indexOf('title="-0.97"') < ranking.indexOf('title="0.62"'));
-  assert.doesNotMatch(ranking, /0\.45|Custom pair score/);
+  assert.match(html, /title="duplicate_group_row_count"[\s\S]*?<ol class="value-list"><li><span class="value" title="integer">3/);
+  assert.doesNotMatch(html, /Duplicate groups by size|Strongest pairs/);
+  assert.equal((html.match(/--strength:/g) ?? []).length, 3);
+  assert.match(html, /--strength:0.97/);
   assert.match(html, /name="table-0-correlation" open><summary title="auto_correlation">Auto correlation<\/summary>/);
   assert.match(html, /<summary title="custom_pair_score">Custom pair score<\/summary>[\s\S]*?photo \/ other/);
   const missing = html.slice(html.indexOf('class="chart coverage"'), html.indexOf('Column counts'));
-  assert.match(missing, /href="#table-0-column-1">photo<\/a>.*?width:40%/);
+  assert.match(missing, /href="#table-0-column-1">photo<\/a>.*?width:37\.5%/);
   assert.ok(missing.indexOf('photo') < missing.indexOf('size'));
 });
 
-test('row context drives the report, preserving exact cells and full-table missingness semantics', async (t) => {
-  const connection = await openFixture(t);
-  const escaped = '<img src=x onerror="alert(1)">';
-  await connection.run(`CREATE TABLE orders AS SELECT * FROM (VALUES
-    (DATE '2026-11-01', 'NaN'::DOUBLE, NULL::DECIMAL(24,2), '${escaped}'),
-    (DATE '2026-11-01', NULL, NULL, '${escaped}'),
-    (DATE '2026-11-02', 1, 9007199254740993.25, repeat('a', 250)),
-    (DATE '2026-11-10', 3, 9007199254740995.50, 'tail')
-  ) t("day", "c0", "value", "note")`);
-  const columns = [
-    { name: 'day', type: 'DATE' },
-    { name: 'c0', type: 'DOUBLE' },
-    { name: 'value', type: 'DECIMAL(24,2)' },
-    { name: 'note', type: 'VARCHAR' },
-  ];
-  const data = await collectReportData(connection, 'orders', columns, { timeIndex: 'day', orderBy: ['day'] });
-  assert.equal(data.rowCount, 4);
-  assert.deepEqual(data.duplicates, [{ count: '2', values: ['2026-11-01', null, null, escaped] }]);
-  assert.equal(data.head[2].values[2], '9007199254740993.25');
-  assert.equal(data.head[2].values[3], 'a'.repeat(240) + '…');
-  assert.deepEqual(data.missingCorrelation.columns, ['c0', 'value']);
-  assert.ok(Math.abs(data.missingCorrelation.coefficients[0][1]! - 1) < 1e-10);
+test('time gaps and other metrics render without row-based views or quality judgments', () => {
   const dates = list({ type: 'date', value: '2026-11-02' }, { type: 'date', value: '2026-11-10' });
-  const results = [
+  const html = renderReport([
     row('row_count', integer('4')),
     row('profiling_type', string('TimeSeries'), ['c0']),
     row('gap_endpoints', list(dates), ['c0']),
@@ -228,36 +208,13 @@ test('row context drives the report, preserving exact cells and full-table missi
     row('category_imbalance_score', number(0.5), ['note']),
     row('skewness', number(-1), ['c0']),
     row('pearson_r', number(-0.9), ['c0', 'value']),
-  ];
-  const settings = { timeIndex: 'day', note: escaped };
-  const html = renderReport(results, { ...english, tableData: [data], run: {
-    generatedAt: '2026-11-23T12:00:00Z', libraryVersion: '0.5.0', durationMs: 20, configuration: settings,
-  } });
-  for (const title of ['First 4 rows', 'Most frequent duplicate groups', 'Missing locations', 'Missingness correlation',
-    'Interactions', 'Time series', 'Time gaps', 'Reproduction', 'High cardinality', 'Category imbalance',
-    'Skewed distribution', 'Strong association', '9007199254740993.25']) assert.ok(html.includes(title), title);
+  ], english);
+  assert.match(html, /class="chart time-gaps"/);
   assert.match(html, /class="series-gap"[^>]*><title>2026-11-02 – 2026-11-10/);
-  assert.match(html, /class="series-line" d="M[^"]+ M/);
-  assert.match(html, /class="scatter-dot"[^>]*><title>Row 3/);
-  assert.match(html, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
-  assert.doesNotMatch(html, /<(?:script|link|img|iframe)\b|(?:src|href)="(?:https?:|\/\/)/i);
-  assert.match(renderReport(results, english), /class="chart time-gaps"/);
-  assert.throws(() => renderReport(results, { tableData: [{ ...data, head: [{ position: 1, values: [] }] }] }), /Invalid report rows/);
-});
-
-test('large tables bound plot previews while missingness correlations include unsampled rows', async (t) => {
-  const connection = await openFixture(t);
-  await connection.run(`CREATE TABLE wide_range AS SELECT
-    i p, CASE WHEN i=2 THEN NULL ELSE i END a, CASE WHEN i=2 THEN NULL ELSE -i END b
-    FROM range(1, 481) t(i)`);
-  const columns = ['p', 'a', 'b'].map((name) => ({ name, type: 'BIGINT' }));
-  const data = await collectReportData(connection, 'wide_range', columns, { orderBy: ['p'] });
-  assert.equal(data.head.length, 10);
-  assert.equal(data.tail.at(-1)?.position, 480);
-  assert.ok(data.plotRows.length <= 240);
-  assert.equal(data.plotRows.at(-1)?.position, 480);
-  assert.ok(data.plotRows.every((row) => row.values.every((cell) => cell !== null)));
-  assert.ok(Math.abs(data.missingCorrelation.coefficients[0][1]! - 1) < 1e-10);
+  assert.match(html, /title="category_imbalance_score">Category imbalance score/);
+  assert.match(html, /title="skewness">Skewness/);
+  assert.doesNotMatch(html, /Data quality observations|High cardinality|Skewed distribution|Strong association/);
+  assert.doesNotMatch(html, /Sample rows|Missingness correlation|Interactions|Time series|Reproduction/);
 });
 
 test('ACF and PACF show lag charts while retaining confidence intervals and null results', () => {
@@ -270,14 +227,23 @@ test('ACF and PACF show lag charts while retaining confidence intervals and null
   assert.match(html, /Undefined/);
 });
 
-test('partial and empty profiles do not invent counts, rates or quality conclusions', () => {
+test('partial and empty profiles distinguish absent statistics from computed nulls', () => {
   assert.match(renderReport([], english), /No profiling results were supplied/);
   assert.match(renderReport([]), /data-theme="light"/);
   const partial = renderReport([row('mean', number(12), ['amount'])], english);
   assert.match(partial, /Missing-value metrics were not supplied/);
   assert.match(partial, /Pairwise metrics were not supplied/);
-  assert.match(partial, /No quality observations available/);
-  assert.doesNotMatch(partial.slice(partial.indexOf('<body>')), /No issues|0%/);
+  const countsOnly = renderReport([
+    row('row_count', integer('10')),
+    row('profiling_type', string('Numeric'), ['amount']),
+    row('missing_count', integer('2'), ['amount']),
+    row('null_count', integer('3'), ['cost']),
+    row('missing_rate', { type: 'null', value: null }, ['cost']),
+  ], english);
+  const counts = countsOnly.match(/<summary>Column counts<\/summary>(.*?)<\/details>/s)?.[1] ?? '';
+  assert.match(counts, /2<\/span><\/td><td><span class="muted">Not supplied<\/span>/);
+  assert.match(counts, /3<\/span><\/td><td><span class="muted" title="Computed result is undefined">Undefined<\/span>/);
+  assert.doesNotMatch(countsOnly, /class="type-distribution"|class="chart coverage"|>20%<|>30%</);
   const zero = renderReport([row('row_count', integer('0')), row('missing_count', integer('0'), ['n'])], english);
   assert.doesNotMatch(zero, /NaN%|Infinity%/);
   assert.match(zero, /title="integer">0</);
@@ -291,6 +257,7 @@ test('invalid protocols, options, malformed and cyclic metric values fail explic
     assert.throws(() => renderReport(input as ProfileResult[]), TypeError);
   }
   for (const options of [null, { theme: 'other' }, { title: 1 }, { unknown: true },
+    { tableData: [] }, { run: { generatedAt: '2026-11-23T12:00:00Z', libraryVersion: '0.5.0' } },
     { language: 'fr-FR' }, { language: null }, { language: 1 }, { language: { toString: () => 'zh-CN' } }]) {
     assert.throws(() => renderReport([], options as ReportOptions), /options/);
   }
@@ -313,7 +280,7 @@ test('Chinese is the default and English remains available without leaking langu
   const zh = renderReport(results);
   assert.match(zh, /lang="zh-CN"/);
   assert.match(zh, /<title>数据画像<\/title>/);
-  for (const value of ['数据画像报告', '行数', '列详情', '数据质量观察', '缺失值', '取值频数',
+  for (const value of ['数据画像报告', '行数', '列详情', '缺失值', '取值频数',
     '数值', '均值', '未提供', '未定义', '参数', '分箱数', '概率密度', '否', '精确值与参数']) assert.ok(zh.includes(value), value);
   assert.match(zh, /<h2>orders<\/h2>/);
   assert.match(zh, />amount /);
@@ -321,8 +288,8 @@ test('Chinese is the default and English remains available without leaking langu
   const en = renderReport(results, english);
   assert.match(en, /lang="en-US"/);
   assert.match(en, /<title>Data profile<\/title>/);
-  assert.match(en, /Data quality observations/);
-  assert.doesNotMatch(en, /数据质量观察/);
+  assert.match(en, /<h3>Missing values<\/h3>/);
+  assert.doesNotMatch(en, /<h3>缺失值<\/h3>/);
   assert.equal(renderReport(results, { language: 'zh-CN' }), zh);
   assert.equal(renderReport(results, english), en);
   assert.deepEqual(results, before);
@@ -348,6 +315,6 @@ test('Chinese chart labels, tooltips, nested fields and empty states are transla
   ]);
   for (const value of ['数值直方图', '概率密度', '个分箱', '自相关（ACF）', '滞后阶数 1',
     '置信区间', '皮尔逊相关系数', '未提供可绘制的数据', '原始频数结果已截断', '列对精确值']) assert.ok(html.includes(value), value);
-  assert.doesNotMatch(html, />Data quality observations<|>Not supplied<|>Undefined<|>Numeric histogram</);
+  assert.doesNotMatch(html, />Not supplied<|>Undefined<|>Numeric histogram</);
   assert.throws(() => renderReport([], { language: 'zh-CN" onload="alert(1)' } as unknown as ReportOptions), /options/);
 });

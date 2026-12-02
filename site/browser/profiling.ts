@@ -10,7 +10,6 @@ import {
   type ProfileOptions,
   type ProfileResult,
 } from 'data_profiling';
-import type { ReportTableData } from 'data_profiling/report';
 
 export interface PlaygroundOptions {
   mode: 'overview' | 'detailed';
@@ -20,10 +19,7 @@ export interface PlaygroundOptions {
 
 export type FullProfileOptions = Pick<ProfileOptions, 'types' | 'timeIndex' | 'orderBy' | 'bins'>;
 
-export async function profileFullDataset(file: File | undefined, options: FullProfileOptions): Promise<{
-  results: ProfileResult[];
-  tableData?: ReportTableData;
-}> {
+export async function profileFullDataset(file: File | undefined, options: FullProfileOptions): Promise<ProfileResult[]> {
   const form = new FormData();
   form.set('options', JSON.stringify(options));
   if (file) form.set('dataset', file);
@@ -45,7 +41,7 @@ export async function profileFullDataset(file: File | undefined, options: FullPr
   if (!response.ok || !Array.isArray(data?.results)) {
     throw new Error(typeof data?.error === 'string' ? data.error : '本机引擎返回了无法读取的结果。');
   }
-  return { results: data.results, tableData: data.tableData };
+  return data.results;
 }
 
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -74,7 +70,7 @@ export async function profileDataset(
   if (!['overview', 'detailed'].includes(options.mode) || ![0, 10, 20, 30, 50].includes(options.bins) ||
       typeof options.correlations !== 'boolean') throw new Error('无效的统计配置。');
   const metrics: MetricConfig[] = [
-    'row_count', 'column_count', 'missing_cell_count', 'missing_cell_rate', 'profiling_type', 'declared_type',
+    'row_count', 'column_count', 'column_type_counts', 'missing_cell_count', 'missing_cell_rate', 'profiling_type', 'declared_type',
     'observation_count', 'present_count', 'missing_count', 'missing_rate', 'distinct_count',
     'min', 'max', 'mean', 'median', 'stddev_samp',
     { id: 'top_values', limit: 12, maxDistinctRatio: 1 },

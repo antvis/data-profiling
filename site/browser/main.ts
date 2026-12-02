@@ -1,7 +1,7 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
-import { collectReportData, renderReport, type ReportOptions, type ReportRun, type ReportTableData } from 'data_profiling/report';
+import { renderReport, type ReportOptions } from 'data_profiling/report';
 import {
   columnKind,
   fileSource,
@@ -16,7 +16,6 @@ import { adaptWasmConnection, wasmQueryOptions } from './duckdb-wasm.js';
 import { fileFormat, profileDataset, profileFullDataset, type FullProfileOptions, type PlaygroundOptions } from './profiling.js';
 import sampleSQL from '../samples/orders.sql?raw';
 import sampleOptions from '../samples/orders-options.json';
-import { version } from 'data_profiling/package.json';
 import './style.css';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -42,8 +41,6 @@ let database: duckdb.AsyncDuckDB | undefined;
 let connection: DuckDBConnection | undefined;
 let columns: DuckDBColumn[] = [];
 let results: ProfileResult[] = [];
-let reportData: ReportTableData | undefined;
-let reportRun: ReportRun | undefined;
 let fullResults = false;
 let total = 0;
 let page = 0;
@@ -219,23 +216,15 @@ async function updatePreview() {
 
 async function compute() {
   const full = modeInput.value === 'full';
-  const started = performance.now();
   const settings = options();
-  const rowOptions = full ? {
+  if (full) loadingMessage.textContent = '本机统计中…';
+  const calculated = full ? await profileFullDataset(sourceFile, {
+    bins: settings.bins,
+    types: selectedRoles(),
     timeIndex: timeIndexInput.value || undefined,
     orderBy: orderByInput.value ? [orderByInput.value] : undefined,
-  } : {};
-  const fullOptions: FullProfileOptions = { ...rowOptions, bins: settings.bins, types: full ? selectedRoles() : undefined };
-  if (full) loadingMessage.textContent = '本机统计中…';
-  const calculated = full ? await profileFullDataset(sourceFile, fullOptions) :
-    { results: await profileDataset(connection!, 'input', columns, settings), tableData: undefined };
-  const data = calculated.tableData ?? await collectReportData(connection!, 'input', columns, rowOptions);
-  reportData = { ...data, tableName: sourceName };
-  reportRun = {
-    generatedAt: new Date().toISOString(), libraryVersion: version, durationMs: Math.round(performance.now() - started),
-    configuration: full ? { mode: 'full', ...fullOptions } : { ...settings },
-  };
-  results = calculated.results.map((row) => ({ ...row, table_name: sourceName }));
+  }) : await profileDataset(connection!, 'input', columns, settings);
+  results = calculated.map((row) => ({ ...row, table_name: sourceName }));
   fullResults = full;
 }
 
@@ -244,8 +233,6 @@ async function updateDataset(name: string, format: string, file?: File) {
   sourceFile = file;
   currentReport = '';
   results = [];
-  reportData = undefined;
-  reportRun = undefined;
   report.hidden = true;
   page = 0;
   columns = (await readRows(connection!, inputColumnsQuery)) as DuckDBColumn[];
@@ -269,8 +256,6 @@ function render() {
   const scroll = previous?.scrollingElement?.scrollTop ?? 0;
   currentReport = renderReport(results, {
     language, theme, title: language === 'en-US' ? 'Data profile' : '数据画像报告',
-    tableData: reportData ? [reportData] : undefined,
-    run: reportRun,
   });
   report.onload = () => {
     for (const { id, open } of disclosures) {

@@ -23,6 +23,9 @@ test('the browser uses the shared profile with its selected metrics', async (t) 
   const basic = await profileDataset(connection, 'sample', columns, { mode: 'overview', bins: 10, correlations: false });
   const detailed = await profileDataset(connection, 'sample', columns, { mode: 'detailed', bins: 20, correlations: true });
   assert.equal(basic.find((row) => row.metric === 'row_count')?.value.value, '5');
+  assert.deepEqual(basic.find((row) => row.metric === 'column_type_counts')?.value.value, {
+    Numeric: { type: 'integer', value: '2' },
+  });
   assert.equal(basic.find((row) => row.metric === 'duplicate_group_count')?.value.value, '0');
   assert.ok(basic.some((row) => row.metric === 'numeric_histogram' && row.parameters.bins === 10));
   assert.ok(!basic.some((row) => row.metric === 'pearson_r' || row.metric === 'skewness'));
