@@ -17,7 +17,7 @@ npm install
 ```js
 import { writeFile } from 'node:fs/promises';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile, readTableColumns } from 'data_profiling';
+import { collectReportData, profile } from 'data_profiling';
 import { renderReport } from 'data_profiling/report';
 
 const database = await DuckDBInstance.create(':memory:');
@@ -35,7 +35,9 @@ try {
   `);
 
   const table = 'orders';
-  const columns = await readTableColumns(connection, table);
+  const columns = (await connection.runAndReadAll(
+    'SELECT name, type FROM pragma_table_info(?) ORDER BY cid', [table],
+  )).getRowObjectsJson();
   const orderBy = ['order_id'];
   const results = await profile({ connection, table, columns, orderBy });
   const tableData = await collectReportData(connection, table, columns, { orderBy });
@@ -56,7 +58,7 @@ try {
 
 `profile()` 接收已有的 DuckDB `connection`。必填参数 `table` 是 DuckDB 能解析的表名或视图名字符串，例如 `'orders'` 或 `'sales.orders'`。
 
-`columns`、`metrics`、`types`、`orderBy` 和 `timeIndex` 都作用于这张表或视图。 [详细配置](./docs/metrics.md#调用与配置)
+`columns`、`metrics`、`types`、`orderBy` 和 `timeIndex` 都作用于这张表或视图。省略 `columns` 时，`profile()` 会从 DuckDB 读取列定义。 [详细配置](./docs/metrics.md#调用与配置)
 
 以后需要批量画像或跨表统计时，通过独立入口扩展。
 

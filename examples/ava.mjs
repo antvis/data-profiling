@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BASIC_METRICS, profile, readTableColumns } from 'data_profiling';
+import { BASIC_METRICS, profile } from 'data_profiling';
 import { quoteIdentifier } from 'data_profiling/duckdb';
 
 const logicalTypes = {
@@ -55,7 +55,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       ('9007199254740994', 99.99, 'store'),
       ('9007199254740995', NULL, 'web'),
       ('9007199254740996', 0, 'web')) t(order_id, amount, channel)`);
-    const columns = await readTableColumns(connection, 'orders');
+    const columns = [
+      { name: 'order_id', type: 'BIGINT' },
+      { name: 'amount', type: 'DECIMAL(20,2)' },
+      { name: 'channel', type: 'VARCHAR' },
+    ];
     const { profile } = await profileForAva(connection, {
       models: [{ name: 'data', tableReference: { table: 'orders' }, columns }],
     });

@@ -7,7 +7,6 @@ import {
   fileSource,
   quoteIdentifier,
   readRows,
-  readTableColumns,
   withTransaction,
   type DuckDBColumn,
   type DuckDBConnection,
@@ -38,6 +37,7 @@ const download = element<HTMLButtonElement>('download');
 const loading = element('report-loading');
 const loadingMessage = element('loading-message');
 const pageSize = 25;
+const inputColumnsQuery = "SELECT name, type FROM pragma_table_info('input') ORDER BY cid";
 let database: duckdb.AsyncDuckDB | undefined;
 let connection: DuckDBConnection | undefined;
 let columns: DuckDBColumn[] = [];
@@ -248,7 +248,7 @@ async function updateDataset(name: string, format: string, file?: File) {
   reportRun = undefined;
   report.hidden = true;
   page = 0;
-  columns = await readTableColumns(connection!, 'input');
+  columns = (await readRows(connection!, inputColumnsQuery)) as DuckDBColumn[];
   resetFullSettings();
   const [{ n }] = await readRows(connection!, 'SELECT count(*)::VARCHAR AS n FROM input');
   total = Number(n);
@@ -312,7 +312,7 @@ async function upload(file: File) {
     try {
       await withTransaction(session, async () => {
         await session.run(`CREATE OR REPLACE TABLE input AS SELECT * FROM ${fileSource(format, name)}`);
-        const schema = await readTableColumns(session, 'input');
+        const schema = await readRows(session, inputColumnsQuery);
         if (!schema.length || schema.length > 200) throw new Error('请提供包含 1–200 列的数据。');
       });
     } finally {

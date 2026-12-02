@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { fileFormat, profileDataset, MAX_FILE_BYTES } from '../browser/profiling.js';
 import { adaptWasmConnection } from '../browser/duckdb-wasm.js';
-import { profile, readTableColumns } from 'data_profiling';
+import { profile } from 'data_profiling';
 import { readRows } from 'data_profiling/duckdb';
 
 async function openFixture(t: TestContext) {
@@ -19,7 +19,7 @@ async function openFixture(t: TestContext) {
 test('the browser uses the shared profile with its selected metrics', async (t) => {
   const connection = await openFixture(t);
   await connection.run('CREATE TABLE sample AS SELECT i::DOUBLE AS amount, i AS complete FROM range(5) AS sample(i)');
-  const columns = await readTableColumns(connection, 'sample');
+  const columns = [{ name: 'amount', type: 'DOUBLE' }, { name: 'complete', type: 'BIGINT' }];
   const basic = await profileDataset(connection, 'sample', columns, { mode: 'overview', bins: 10, correlations: false });
   const detailed = await profileDataset(connection, 'sample', columns, { mode: 'detailed', bins: 20, correlations: true });
   assert.equal(basic.find((row) => row.metric === 'row_count')?.value.value, '5');

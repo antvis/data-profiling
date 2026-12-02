@@ -64,20 +64,6 @@ export function tableInfoSource(tableName: string): string {
 }
 
 /**
- * Read a table or view's column names and declared types in declaration order.
- * The caller's session resolves the reference, so temporary objects are visible here too.
- */
-export async function readTableColumns(
-  connection: Pick<DuckDBConnection, 'runAndReadAll'>,
-  tableName: string,
-): Promise<DuckDBColumn[]> {
-  return (await readRows(
-    connection,
-    `SELECT name, type FROM ${tableInfoSource(tableName)} ORDER BY cid`,
-  )) as DuckDBColumn[];
-}
-
-/**
  * Check the shape of a table name and its supplied column definitions before building SQL.
  * DuckDB treats ASCII case variants as the same identifier, including identifiers in quotes.
  */

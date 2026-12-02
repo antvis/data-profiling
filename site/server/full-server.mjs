@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile, readTableColumns } from 'data_profiling';
-import { fileFormatFromName, fileSource } from 'data_profiling/duckdb';
+import { collectReportData, profile } from 'data_profiling';
+import { fileFormatFromName, fileSource, readRows } from 'data_profiling/duckdb';
 
 const siteOrigin = 'https://data-profiling.antv.vision';
 const sampleFileRoot = fileURLToPath(new URL('../samples/files/', import.meta.url));
@@ -59,7 +59,7 @@ async function profileForm(form, { fileRoot: uploadedFileRoot }) {
     } else {
       await connection.run(await readFile(new URL('../samples/orders.sql', import.meta.url), 'utf8'));
     }
-    const columns = await readTableColumns(connection, 'input');
+    const columns = await readRows(connection, "SELECT name, type FROM pragma_table_info('input') ORDER BY cid");
     if (!columns.length || columns.length > 200) throw new Error('请提供包含 1–200 列的数据。');
     const results = await profile({ connection, table: 'input', columns, bins, maxBins: 50, types, timeIndex, orderBy, fileRoot });
     const tableData = await collectReportData(connection, 'input', columns, { timeIndex, orderBy });

@@ -1,5 +1,6 @@
 import {
-  readTableColumns,
+  readRows,
+  tableInfoSource,
   validateTableSchema,
   type DuckDBColumn,
   type DuckDBConnection,
@@ -53,9 +54,12 @@ async function resolveProfileColumns(
   suppliedColumns: readonly DuckDBColumn[] | undefined,
   options: ProfileSettings,
 ): Promise<ColumnWithRole[]> {
-  const columns =
-    suppliedColumns ?? (await readTableColumns(connection, table));
-  if (!suppliedColumns) {
+  let columns = suppliedColumns;
+  if (columns == null) {
+    columns = (await readRows(
+      connection,
+      `SELECT name, type FROM ${tableInfoSource(table)} ORDER BY cid`,
+    )) as DuckDBColumn[];
     validateTableSchema(table, columns);
     validateColumnOptions(columns, options);
   }

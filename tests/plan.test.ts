@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { dictionary, type MetricConfig, type MetricValue, type ProfileResult } from 'data_profiling';
-import { mergeAggregateQuery, readRows, readTableColumns, type DuckDBConnection } from 'data_profiling/duckdb';
+import { mergeAggregateQuery, readRows, tableInfoSource, type DuckDBColumn, type DuckDBConnection } from 'data_profiling/duckdb';
 import { createProfilingPlan } from '../src/metrics/aggregates.js';
 import { columns, openFixture } from './fixture.js';
 
@@ -50,7 +50,9 @@ const sampleMetrics = [
 ];
 
 async function runPlan(connection: DuckDBConnection, table: string, metrics: readonly MetricConfig[]) {
-  const columns = await readTableColumns(connection, table);
+  const columns = (await readRows(
+    connection, `SELECT name, type FROM ${tableInfoSource(table)} ORDER BY cid`,
+  )) as DuckDBColumn[];
   const plan = createProfilingPlan(table, columns, { metrics });
   return plan.decode(plan.sql ? (await readRows(connection, plan.sql))[0] : {});
 }

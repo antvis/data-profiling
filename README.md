@@ -17,7 +17,7 @@ Save the example as `profile-orders.mjs` in the repository root and run `node pr
 ```js
 import { writeFile } from 'node:fs/promises';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile, readTableColumns } from 'data_profiling';
+import { collectReportData, profile } from 'data_profiling';
 import { renderReport } from 'data_profiling/report';
 
 const database = await DuckDBInstance.create(':memory:');
@@ -35,7 +35,9 @@ try {
   `);
 
   const table = 'orders';
-  const columns = await readTableColumns(connection, table);
+  const columns = (await connection.runAndReadAll(
+    'SELECT name, type FROM pragma_table_info(?) ORDER BY cid', [table],
+  )).getRowObjectsJson();
   const orderBy = ['order_id'];
   const results = await profile({ connection, table, columns, orderBy });
   const tableData = await collectReportData(connection, table, columns, { orderBy });
@@ -56,7 +58,7 @@ Open `orders-report.html` in a browser.
 
 `profile()` takes an existing DuckDB `connection` and a required `table` string. Use a table or view name DuckDB can resolve, such as `'orders'` or `'sales.orders'`.
 
-`columns`, `metrics`, `types`, `orderBy`, and `timeIndex` apply to the selected table or view. [Configuration reference](./docs/metrics.md#调用与配置)
+`columns`, `metrics`, `types`, `orderBy`, and `timeIndex` apply to the selected table or view. When `columns` is omitted, `profile()` reads the column definitions from DuckDB. [Configuration reference](./docs/metrics.md#调用与配置)
 
 Future batch profiling and cross-table statistics will use separate entry points.
 

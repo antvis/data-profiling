@@ -1,6 +1,5 @@
 export { profile } from './profile.js';
 export { ALL_METRICS, BASIC_METRICS, dictionary } from './metrics/dictionary.js';
-export { readTableColumns } from './duckdb.js';
 export { collectReportData } from './report/data.js';
 export { renderReport } from './report/index.js';
 

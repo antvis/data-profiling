@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { ALL_METRICS } from 'data_profiling';
-import { readRows, readTableColumns } from 'data_profiling/duckdb';
+import { readRows } from 'data_profiling/duckdb';
 import { createProfilingPlan } from '../dist/metrics/aggregates.js';
 
 const rows = Number(process.argv[2] ?? 200000);
@@ -33,7 +33,7 @@ for (const [name, projection, firstColumn] of [
   const connection = await instance.connect();
   try {
     await connection.run(`CREATE TABLE input AS SELECT ${projection} FROM range(${rows}) t(i)`);
-    const columns = await readTableColumns(connection, 'input');
+    const columns = await readRows(connection, "SELECT name, type FROM pragma_table_info('input') ORDER BY cid");
     for (const [mode, metrics] of [
       ['default', defaults],
       ['all', ALL_METRICS],

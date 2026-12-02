@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { profile, readTableColumns } from 'data_profiling';
+import { profile } from 'data_profiling';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 3);
@@ -12,7 +12,11 @@ try {
   await connection.run(
     `CREATE TABLE input AS SELECT i AS idx, sin(i*.7)+i%3 AS value, 'Hello 中文 word_' || (i%7)::VARCHAR AS text FROM range(${rows})t(i)`
   );
-  const columns = await readTableColumns(connection, 'input');
+  const columns = [
+    { name: 'idx', type: 'BIGINT' },
+    { name: 'value', type: 'DOUBLE' },
+    { name: 'text', type: 'VARCHAR' },
+  ];
   const report = { rows, threads: 1, memory_limit: '512MB', cases: [] };
   const cases = [
     [

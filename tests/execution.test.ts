@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   profile,
-  readTableColumns,
   ALL_METRICS,
   BASIC_METRICS,
   dictionary,
@@ -15,7 +14,7 @@ import {
   type MetricValue,
 } from 'data_profiling';
 import { createProfilingPlan } from '../src/metrics/aggregates.js';
-import { openFixture } from './fixture.js';
+import { columns as fixtureColumns, openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
 const number = (value: number): MetricValue => ({ type: 'number', value });
@@ -81,12 +80,14 @@ test('a fully qualified table name selects the requested schema in an attached d
   const options: ProfileOptions = {
     connection,
     table: 'sales.sales.orders',
-    metrics: ['row_count', 'column_count', 'numeric_histogram', 'value_counts', 'word_counts'],
+    metrics: ['row_count', 'column_count', 'declared_type', 'numeric_histogram', 'value_counts', 'word_counts'],
   };
   const rows = await profile(options);
   assert.deepEqual(get(rows, 'row_count'), integer('3'));
   assert.deepEqual(get(rows, 'column_count'), integer('2'));
-  assert.deepEqual(await readTableColumns(connection, options.table), [
+  assert.deepEqual(rows.filter(({ metric }) => metric === 'declared_type').map(({ columns, value }) => ({
+    name: columns[0], type: value.value,
+  })), [
     { name: 'amount', type: 'BIGINT' },
     { name: 'channel', type: 'VARCHAR' },
   ]);
@@ -117,7 +118,7 @@ test('inapplicable pair and ordered requests do not query or export', async () =
 
 test('rank correlations read only numeric columns', async (t) => {
   const c = await openFixture(t);
-  const columns = await readTableColumns(c, 'sample');
+  const columns = Object.entries(fixtureColumns).map(([name, type]) => ({ name, type }));
   const queries: string[] = [];
   const results = await profile({
     connection: {
@@ -190,7 +191,6 @@ test('profiling streaming metrics and Pearson use native aggregates without read
       runAndReadAll: (sql) => c.runAndReadAll(sql),
     },
     table: 'profile_native',
-    columns: await readTableColumns(c, 'profile_native'),
     metrics: [
       'observation_count',
       'present_count',
@@ -278,7 +278,11 @@ test('mixed metric requests route quantiles by column type and run dependent cal
       runAndReadAll: (sql) => { queries.push(sql); return c.runAndReadAll(sql); },
     },
     table: 'metric_routes',
-    columns: await readTableColumns(c, 'metric_routes'),
+    columns: [
+      { name: 'n', type: 'DOUBLE' },
+      { name: 'd', type: 'DECIMAL(20,2)' },
+      { name: 'category', type: 'VARCHAR' },
+    ],
     metrics: ['chi_squared_p_value', 'is_nondecreasing', 'quantiles', 'length_counts', 'row_count', 'chi_squared_statistic'],
     quantiles: [0.5],
     orderBy: ['n'],
@@ -316,7 +320,11 @@ test('shallow memory estimates use counts without reading raw rows', async (t) =
       runAndReadAll: (sql) => { queries.push(sql); return c.runAndReadAll(sql); },
     },
     table: 'memory_counts',
-    columns: await readTableColumns(c, 'memory_counts'),
+    columns: [
+      { name: 'a', type: 'INTEGER' },
+      { name: 'b', type: 'SMALLINT' },
+      { name: 'c', type: 'VARCHAR' },
+    ],
     metrics: ['column_memory_bytes', 'table_memory_bytes', 'mean_row_memory_bytes'],
   });
   assert.equal(queries.length, 1);
@@ -333,7 +341,6 @@ test('profiling supports extended and finite semantics for single-query aggregat
   await c.run(
     `CREATE TABLE profile_special AS SELECT * FROM (VALUES (1::DOUBLE), (0), ('Infinity'), ('-Infinity'), ('NaN'), (NULL)) t(x)`
   );
-  const columns = await readTableColumns(c, 'profile_special');
   const metrics = [
     'observation_count',
     'present_count',
@@ -349,7 +356,7 @@ test('profiling supports extended and finite semantics for single-query aggregat
     'infinity_count',
     'infinity_rate',
   ];
-  const rows = await profile({ connection: c, table: 'profile_special', columns, metrics });
+  const rows = await profile({ connection: c, table: 'profile_special', metrics });
   assert.deepEqual(get(rows, 'present_count', 'x'), integer('4'));
   assert.deepEqual(get(rows, 'missing_count', 'x'), integer('2'));
   assert.deepEqual(get(rows, 'missing_rate', 'x'), number(1 / 3));
@@ -363,7 +370,6 @@ test('profiling supports extended and finite semantics for single-query aggregat
   const finite = await profile({
     connection: c,
     table: 'profile_special',
-    columns,
     metrics: ['null_count', 'min', 'max'],
     nativeSemantics: 'finite',
   });
@@ -389,7 +395,6 @@ test('profiling table missingness and duplicate groups retain empty-table and gr
   const rows = await profile({
     connection: c,
     table: 'profile_duplicates',
-    columns: await readTableColumns(c, 'profile_duplicates'),
     metrics,
   });
   assert.deepEqual(get(rows, 'missing_cell_count'), integer('3'));
@@ -403,7 +408,6 @@ test('profiling table missingness and duplicate groups retain empty-table and gr
   const empty = await profile({
     connection: c,
     table: 'profile_duplicates',
-    columns: await readTableColumns(c, 'profile_duplicates'),
     metrics,
   });
   for (const metric of metrics)
@@ -436,7 +440,6 @@ test(
     const rows = await profile({
       connection: c,
       table: 'profile_all',
-      columns: await readTableColumns(c, 'profile_all'),
       timeIndex: 'idx',
       types: { ts: 'timeseries', s: 'text', url: 'url', path: 'path', file: 'file', image: 'image' },
       lags: 5,
@@ -483,7 +486,6 @@ test('ordered tests return defined partial autocorrelations and handle a degener
   const results = await profile({
     connection: c,
     table: 'degenerate_series',
-    columns: await readTableColumns(c, 'degenerate_series'),
     timeIndex: 'idx', types: { ramp: 'timeseries', flat: 'timeseries' }, metrics: ['adf_p_value', 'pacf'], lags: 3,
   });
   assert.deepEqual(get(results, 'adf_p_value', 'ramp'), { type: 'null', value: null });
@@ -501,7 +503,6 @@ test(
     const rows = await profile({
       connection: c,
       table: 'profile_dates',
-      columns: await readTableColumns(c, 'profile_dates'),
       types: { d: 'date' },
       metrics: ['invalid_date_distinct_count', 'invalid_date_count', 'invalid_date_rate', 'datetime_histogram'],
     });
@@ -512,7 +513,6 @@ test(
     const empty = await profile({
       connection: c,
       table: 'profile_dates',
-      columns: await readTableColumns(c, 'profile_dates'),
       types: { d: 'date' },
       metrics: ['invalid_date_count', 'value_counts', 'datetime_histogram'],
     });
@@ -523,7 +523,6 @@ test(
       profile({
         connection: c,
         table: 'profile_dates',
-        columns: await readTableColumns(c, 'profile_dates'),
         types: { d: 'file' },
         metrics: ['file_size_bytes'],
       }),
@@ -538,7 +537,6 @@ test('profiling classifies complex types and prototype-like column names from th
   const rows = await profile({
     connection: c,
     table: 'profile_names',
-    columns: await readTableColumns(c, 'profile_names'),
     types: { s: 'text' },
     metrics: ['profiling_type', 'present_count', 'singleton_count', 'pearson_r'],
   });
@@ -549,15 +547,16 @@ test('profiling classifies complex types and prototype-like column names from th
     rows.some((row) => row.metric === 'pearson_r'),
     false
   );
-  const metadata = createProfilingPlan('profile_names', await readTableColumns(c, 'profile_names'), {
-    metrics: ['profiling_type', 'declared_type'],
-  });
+  const metadata = createProfilingPlan('profile_names', [
+    { name: 'constructor', type: 'INTEGER[]' },
+    { name: '__proto__', type: 'INTEGER' },
+    { name: 's', type: 'VARCHAR' },
+  ], { metrics: ['profiling_type', 'declared_type'] });
   assert.doesNotMatch(metadata.sql, /query_table/);
   await c.run('CREATE TABLE profile_constant AS SELECT 1.0 AS n FROM range(5)');
   const constant = await profile({
     connection: c,
     table: 'profile_constant',
-    columns: await readTableColumns(c, 'profile_constant'),
     metrics: ['skewness', 'excess_kurtosis'],
   });
   assert.deepEqual(get(constant, 'skewness', 'n'), number(0));
@@ -569,7 +568,6 @@ test('native profiling quantiles and histograms preserve NumPy boundary conventi
   await c.run(
     `CREATE TABLE profile_bins AS SELECT * FROM (VALUES (0::DOUBLE),(1),(2),(3),('Infinity'),('NaN'),(NULL))t(n)`
   );
-  const columns = await readTableColumns(c, 'profile_bins');
   const connection = {
     run: async () => {
       throw Error('Unexpected export');
@@ -579,7 +577,6 @@ test('native profiling quantiles and histograms preserve NumPy boundary conventi
   const rows = await profile({
     connection,
     table: 'profile_bins',
-    columns,
     metrics: ['quantiles', 'numeric_histogram', 'chi_squared_statistic'],
     bins: 3,
     quantiles: [0, 0.5, 1],
@@ -600,7 +597,6 @@ test('native profiling quantiles and histograms preserve NumPy boundary conventi
   const density = await profile({
     connection,
     table: 'profile_bins',
-    columns,
     metrics: ['numeric_histogram'],
     bins: 3,
     density: true,
@@ -616,7 +612,6 @@ test('native profiling quantiles and histograms preserve NumPy boundary conventi
   const empty = await profile({
     connection,
     table: 'profile_bins',
-    columns,
     metrics: ['quantiles', 'numeric_histogram', 'chi_squared_p_value'],
   });
   assert.deepEqual(get(empty, 'numeric_histogram', 'n'), {
@@ -632,7 +627,6 @@ test('native histograms merge rounded bin boundaries for large integers without 
   const rows = await profile({
     connection: c,
     table: 'close_integers',
-    columns: await readTableColumns(c, 'close_integers'),
     metrics: ['min', 'numeric_histogram'], bins: 10,
   });
   assert.deepEqual(get(rows, 'min', 'n'), integer('9007199254740993'));
@@ -646,7 +640,7 @@ test('native histograms merge rounded bin boundaries for large integers without 
 
 test('profiling validates requests before I/O and propagates query failures', async (t) => {
   const c = await openFixture(t);
-  const columns = await readTableColumns(c, 'sample');
+  const columns = Object.entries(fixtureColumns).map(([name, type]) => ({ name, type }));
   await assert.rejects(
     profile({ connection: c, table: { name: 'sample' } } as never),
     /tableName must be a non-empty string/,
@@ -694,7 +688,6 @@ test('native profiling frequencies preserve integer precision, ties and empty va
   const rows = await profile({
     connection: c,
     table: 'profile_frequency',
-    columns: await readTableColumns(c, 'profile_frequency'),
     metrics,
   });
   assert.deepEqual(get(rows, 'boolean_mode', 'b'), { type: 'boolean', value: false });
@@ -711,7 +704,6 @@ test('native profiling frequencies preserve integer precision, ties and empty va
   const empty = await profile({
     connection: c,
     table: 'profile_frequency',
-    columns: await readTableColumns(c, 'profile_frequency'),
     metrics,
   });
   assert.deepEqual(get(empty, 'boolean_mode', 'b'), { type: 'null', value: null });
@@ -729,7 +721,6 @@ test(
     const rows = await profile({
       connection: c,
       table: 'profile_precise',
-      columns: await readTableColumns(c, 'profile_precise'),
       metrics: ['quantiles'],
       quantiles: [0.125, 0.5],
     });
@@ -752,12 +743,11 @@ test(
     await writeFile(path, 'a');
     await c.run('CREATE TABLE profile_changed(p VARCHAR)');
     await c.run('INSERT INTO profile_changed VALUES (?)', [path]);
-    const columns = await readTableColumns(c, 'profile_changed');
     const read = () =>
       profile({
         connection: c,
         table: 'profile_changed',
-        columns,
+        columns: [{ name: 'p', type: 'VARCHAR' }],
         metrics: ['file_size_bytes'], types: { p: 'file' },
       });
     const first = get(await read(), 'file_size_bytes', 'p');
@@ -779,7 +769,6 @@ test(
     const rows = await profile({
       connection: c,
       table: 'profile_gaps',
-      columns: await readTableColumns(c, 'profile_gaps'),
       timeIndex: 'idx',
       types: { n: 'timeseries' },
       metrics: ['gap_count', 'gap_endpoints', 'min_gap', 'is_strictly_increasing'],
@@ -792,12 +781,10 @@ test(
     });
     assert.deepEqual(get(rows, 'is_strictly_increasing', 'n'), { type: 'boolean', value: true });
     await c.run(`CREATE TABLE profile_bounds AS SELECT * FROM (VALUES ('2026-01-01'),('2026-01-03'),('bad'))t(d)`);
-    const columns = await readTableColumns(c, 'profile_bounds');
     await assert.rejects(
       profile({
         connection: c,
         table: 'profile_bounds',
-        columns,
         types: { d: 'file' }, metrics: ['file_size_bytes'],
       }),
       /ENOENT/
@@ -805,7 +792,6 @@ test(
     const parsed = await profile({
       connection: c,
       table: 'profile_bounds',
-      columns,
       types: { d: 'date' },
       metrics: ['min_timestamp', 'max_timestamp', 'time_span'],
     });

@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { BASIC_METRICS, profile, renderReport } from 'data_profiling';
-import { fileSource, quoteLiteral, readRows, readTableColumns } from 'data_profiling/duckdb';
+import { fileSource, quoteLiteral, readRows, tableInfoSource } from 'data_profiling/duckdb';
 
 const output = resolve(process.argv[2] ?? 'artifacts/anomaly-experiment');
 await mkdir(output, { recursive: true });
@@ -105,7 +105,7 @@ try {
     ) FROM ${fileSource('json', join(output, `${name}.json`))}`);
     await connection.run(`COPY ${table} TO ${quoteLiteral(join(output, `${name}.parquet`))} (FORMAT PARQUET)`);
     await connection.run(`COPY ${table} TO ${quoteLiteral(join(output, `${name}.csv`))} (FORMAT CSV, HEADER)`);
-    const columns = await readTableColumns(connection, table);
+    const columns = await readRows(connection, `SELECT name, type FROM ${tableInfoSource(table)} ORDER BY cid`);
     if (name === 'clean') cleanSchema = columns;
     else assert.deepEqual(columns, cleanSchema);
     basic[name] = await profile({ connection, table, columns, metrics: BASIC_METRICS });
@@ -144,7 +144,6 @@ try {
       results[view] = await profile({
         connection,
         table: view,
-        columns: await readTableColumns(connection, view),
         metrics: sliceMetrics,
       });
     }
