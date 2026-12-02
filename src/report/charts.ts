@@ -12,7 +12,7 @@ const chartsByRole = new Map([
 
 interface FrequencyItem { name: string; amount: number; detail: string }
 
-export function barChart(items: FrequencyItem[], caption: string, note: string, t: Translate): string {
+function barChart(items: FrequencyItem[], caption: string, note: string, t: Translate): string {
   const peak = items.reduce((max, item) => Math.max(max, item.amount), 0);
   const bars = items.map((item) => `<li>
     <span class="bar-label" title="${escape(item.name)}">${escape(item.name)}</span>
@@ -143,17 +143,9 @@ export function columnCharts(metrics: ProfileResult[], stats: ReadonlyMap<string
     `<details class="raw more-charts" id="${anchor}-charts"><summary>${t('More charts ({count})').replace('{count}', String(more.length))}</summary><div class="grid">${more.join('')}</div></details>` : ''}`;
 }
 
-interface PlotPoint { x: number; xLabel: string; y?: number; yLabel?: string; position?: number }
-interface PlotGap { from: number; to: number; fromLabel: string; toLabel: string }
-
-export function coordinate(value: string | null | undefined, temporal = false): number | undefined {
-  if (!value?.trim()) return undefined;
-  if (!temporal) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : undefined;
-  }
+function dateCoordinate(value: string): number | undefined {
   const date = value.trim();
-  if (/^[+-]?\d+$/.test(date)) return undefined;
+  if (!date || /^[+-]?\d+$/.test(date)) return undefined;
   const iso = /^\d{4}-\d{2}-\d{2}/.test(date);
   let utc = iso ? date.replace(' ', 'T') : `${date} UTC`;
   if (iso && utc.includes('T') && !/Z$|[+-]\d{2}:\d{2}$/.test(utc)) utc += /[+-]\d{2}$/.test(utc) ? ':00' : 'Z';
@@ -170,22 +162,18 @@ function axisRatio(value: number, min: number, max: number): number {
   return Math.min(1, Math.max(0, fraction));
 }
 
-export function gapsFor(value: MetricValue | undefined, t: Translate): PlotGap[] {
-  if (value?.type !== 'list') return [];
-  return value.value.flatMap((pair) => {
+function gapChart(value: MetricValue, t: Translate): string {
+  if (value.type !== 'list') return '';
+  const gaps = value.value.flatMap((pair) => {
     if (pair.type !== 'list' || pair.value.length !== 2) return [];
     const [a, b] = pair.value;
-    const from = numeric(a) ?? coordinate(text(a, t), true);
-    const to = numeric(b) ?? coordinate(text(b, t), true);
+    const from = numeric(a) ?? dateCoordinate(text(a, t));
+    const to = numeric(b) ?? dateCoordinate(text(b, t));
     if (from === undefined || to === undefined || from === to) return [];
     return from < to
       ? [{ from, to, fromLabel: text(a, t), toLabel: text(b, t) }]
       : [{ from: to, to: from, fromLabel: text(b, t), toLabel: text(a, t) }];
   }).sort((a, b) => a.from - b.from);
-}
-
-function gapChart(value: MetricValue, t: Translate): string {
-  const gaps = gapsFor(value, t);
   if (!gaps.length) return '';
   const first = gaps[0], last = gaps.reduce((end, gap) => gap.to > end.to ? gap : end);
   const bands = gaps.map((gap) => {
@@ -196,49 +184,4 @@ function gapChart(value: MetricValue, t: Translate): string {
   return `<figure class="chart time-gaps"><figcaption>${t('Time gaps')}</figcaption>
     <svg viewBox="0 0 640 34" preserveAspectRatio="none" role="img" aria-label="${t('Time gaps')}"><path class="plot-grid" d="M10 28H630"/>${bands}</svg>
     <div class="axis"><span>${escape(first.fromLabel)}</span><span>${escape(last.toLabel)}</span></div></figure>`;
-}
-
-export function xyChart(points: readonly PlotPoint[], xName: string, yName: string, t: Translate, gaps?: readonly PlotGap[]): string {
-  const measured = points.filter((point) => point.y !== undefined);
-  if (!measured.length) return '';
-  const lowY = measured.reduce((low, point) => point.y! < low.y! ? point : low);
-  const highY = measured.reduce((high, point) => point.y! > high.y! ? point : high);
-  const lowX = points.reduce((low, point) => point.x < low.x ? point : low);
-  const highX = points.reduce((high, point) => point.x > high.x ? point : high);
-  const x = (value: number) => (10 + axisRatio(value, lowX.x, highX.x) * 620).toFixed(2);
-  const y = (value: number) => (175 - axisRatio(value, lowY.y!, highY.y!) * 165).toFixed(2);
-  const grid = '<path class="plot-grid" d="M10 10V175H630M10 51H630M10 92H630M10 133H630"/>';
-  let drawings = '';
-  if (gaps) {
-    const shading = gaps.flatMap((gap) => {
-      if (gap.to < lowX.x || gap.from > highX.x) return [];
-      const begin = x(gap.from), end = x(gap.to);
-      return [`<rect class="series-gap" x="${begin}" y="10" width="${Math.max(1, Number(end) - Number(begin))}" height="165"><title>${escape(`${gap.fromLabel} – ${gap.toLabel}`)}</title></rect>`];
-    }).join('');
-    let previous: PlotPoint | undefined;
-    let gapIndex = 0;
-    const path: string[] = [];
-    for (const point of points) {
-      if (point.y === undefined) { previous = undefined; continue; }
-      while (previous && gapIndex < gaps.length && gaps[gapIndex].to <= previous.x) gapIndex++;
-      const gap = gaps[gapIndex];
-      const connects = previous && !(gap && gap.from >= previous.x && gap.to <= point.x);
-      path.push(`${connects ? 'L' : 'M'}${x(point.x)} ${y(point.y)}`);
-      previous = point;
-    }
-    drawings = `${shading}<path class="series-line" d="${path.join(' ')}"/>`;
-    if (measured.length === 1) drawings += `<circle class="scatter-dot" cx="${x(measured[0].x)}" cy="${y(measured[0].y!)}" r="3.5"/>`;
-  } else {
-    drawings = measured.map((point) => `<circle class="scatter-dot" cx="${x(point.x)}" cy="${y(point.y!)}" r="3.5"><title>${escape(`${t('Row')} ${point.position} · ${xName} ${point.xLabel} · ${yName} ${point.yLabel}`)}</title></circle>`).join('');
-  }
-  const caption = gaps ? yName : `${xName} × ${yName}`;
-  return `<figure class="chart ${gaps ? 'series-chart' : 'scatter-chart'}">
-    <div class="plot-axis-name">${escape(yName)}</div>
-    <div class="plot-layout">
-      <div class="scale"><span title="${escape(highY.yLabel!)}">${shortNumber.format(highY.y!)}</span><span title="${escape(lowY.yLabel!)}">${shortNumber.format(lowY.y!)}</span></div>
-      <svg class="xy-plot" viewBox="0 0 640 185" preserveAspectRatio="none" role="img" aria-label="${escape(caption)}">${grid}${drawings}</svg>
-      <div class="axis plot-range"><span>${escape(lowX.xLabel)}</span><span>${escape(highX.xLabel)}</span></div>
-      <div class="plot-axis-name plot-x-name">${escape(xName)}</div>
-    </div>
-    ${gaps?.length ? `<p class="chart-note"><span class="missing-key">${t('Time gaps')}</span></p>` : ''}</figure>`;
 }

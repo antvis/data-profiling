@@ -1,3 +1,4 @@
+import * as metricIds from './dictionary.js';
 import { scalar, type MetricValue } from '../types.js';
 import { addCount, histogram, histogramValue, integer, number, undefinedValue, type HistogramOptions } from './values.js';
 
@@ -43,7 +44,8 @@ export function dateStatistics(counts: ReadonlyMap<string, bigint>, total: bigin
   let invalid = 0n, distinctInvalid = 0;
   let earliest: bigint | null = null, latest: bigint | null = null;
   const valid = new Map<number, bigint>();
-  const needsHistogram = wanted.has('datetime_histogram') || wanted.has('chi_squared_statistic') || wanted.has('chi_squared_p_value');
+  const needsHistogram = wanted.has(metricIds.DATETIME_HISTOGRAM) ||
+    Object.keys(metricIds.dictionary.column.chiSquare).some((metric) => wanted.has(metric));
   for (const [value, count] of counts) {
     const ticks = parseDate(value);
     if (ticks === null) {
@@ -59,13 +61,13 @@ export function dateStatistics(counts: ReadonlyMap<string, bigint>, total: bigin
       addCount(valid, Number(microseconds / 1000n) / 1e6, count);
     }
   }
-  emit('invalid_date_distinct_count', integer(distinctInvalid));
-  emit('invalid_date_count', integer(invalid));
-  emit('invalid_date_rate', number(total ? Number(invalid) / Number(total) : 0));
-  for (const metric of ['min', 'min_timestamp']) emit(metric, timestamp(earliest));
-  for (const metric of ['max', 'max_timestamp']) emit(metric, timestamp(latest));
-  emit('time_span', scalar('duration', latest === null || earliest === null ? null : latest - earliest));
-  if (wanted.has('datetime_histogram')) emit('datetime_histogram', histogramValue(histogram(valid, options), options.density,
+  emit(metricIds.INVALID_DATE_DISTINCT_COUNT, integer(distinctInvalid));
+  emit(metricIds.INVALID_DATE_COUNT, integer(invalid));
+  emit(metricIds.INVALID_DATE_RATE, number(total ? Number(invalid) / Number(total) : 0));
+  for (const metric of [metricIds.MIN, metricIds.MIN_TIMESTAMP]) emit(metric, timestamp(earliest));
+  for (const metric of [metricIds.MAX, metricIds.MAX_TIMESTAMP]) emit(metric, timestamp(latest));
+  emit(metricIds.TIME_SPAN, scalar('duration', latest === null || earliest === null ? null : latest - earliest));
+  if (wanted.has(metricIds.DATETIME_HISTOGRAM)) emit(metricIds.DATETIME_HISTOGRAM, histogramValue(histogram(valid, options),
     (edge) => timestamp(BigInt(Math.round(edge * 1e6)) * 1000n)));
   return valid;
 }

@@ -1,15 +1,21 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
-import { renderReport, type ReportOptions, type ReportRun } from '../../src/report/index.js';
-import { collectReportData, type ReportTableData } from '../../src/report/data.js';
-import { kind, type ProfileColumn, type ProfilingConnection } from '../../src/duckdb.js';
-import { ALL_METRICS } from '../../src/metrics.js';
-import type { ProfileResult } from '../../src/types.js';
-import { fileFormat, plainValue, profileDataset, profileFullDataset, type FullProfileOptions, type PlaygroundOptions } from './profiling.js';
+import { renderReport, type ReportOptions } from 'data_profiling/report';
+import {
+  columnKind,
+  fileSource,
+  quoteIdentifier,
+  readRows,
+  withTransaction,
+  type DuckDBColumn,
+  type DuckDBConnection,
+} from 'data_profiling/duckdb';
+import { ALL_METRICS, type ProfileResult } from 'data_profiling';
+import { adaptWasmConnection, wasmQueryOptions } from './duckdb-wasm.js';
+import { fileFormat, profileDataset, profileFullDataset, type FullProfileOptions, type PlaygroundOptions } from './profiling.js';
 import sampleSQL from '../samples/orders.sql?raw';
 import sampleOptions from '../samples/orders-options.json';
-import { version } from '../../package.json';
 import './style.css';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -30,12 +36,11 @@ const download = element<HTMLButtonElement>('download');
 const loading = element('report-loading');
 const loadingMessage = element('loading-message');
 const pageSize = 25;
+const inputColumnsQuery = "SELECT name, type FROM pragma_table_info('input') ORDER BY cid";
 let database: duckdb.AsyncDuckDB | undefined;
-let connection: duckdb.AsyncDuckDBConnection | undefined;
-let columns: ProfileColumn[] = [];
+let connection: DuckDBConnection | undefined;
+let columns: DuckDBColumn[] = [];
 let results: ProfileResult[] = [];
-let reportData: ReportTableData | undefined;
-let reportRun: ReportRun | undefined;
 let fullResults = false;
 let total = 0;
 let page = 0;
@@ -43,15 +48,6 @@ let busy = false;
 let sourceName = '电商订单 · 预设数据';
 let sourceFile: File | undefined;
 let currentReport = '';
-
-const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
-const adapter: ProfilingConnection = {
-  run: async (sql) => connection!.query(sql),
-  runAndReadAll: async (sql) => {
-    const rows = (await connection!.query(sql)).toArray().map((row) => plainValue(row) as Record<string, unknown>);
-    return { getRowObjectsJson: () => rows };
-  },
-};
 
 function options(): PlaygroundOptions {
   return { mode: modeInput.value as PlaygroundOptions['mode'], bins: Number(binsInput.value), correlations: correlationsInput.checked };
@@ -73,7 +69,7 @@ function updateTimeIndex() {
   const previous = timeIndexInput.value;
   const types = selectedRoles();
   const eligible = columns.filter((column) => {
-    const role = Object.hasOwn(types, column.name) ? types[column.name] : kind(column.type);
+    const role = Object.hasOwn(types, column.name) ? types[column.name] : columnKind(column.type);
     return role === 'numeric' || role === 'date';
   });
   timeIndexInput.replaceChildren(new Option('不指定', ''), ...eligible.map(({ name }) => new Option(name, name)));
@@ -85,7 +81,7 @@ function resetFullSettings() {
   orderByInput.replaceChildren(new Option('按时间索引排序', ''), ...columns.map(({ name }) => new Option(name, name)));
   const fields: HTMLLabelElement[] = [];
   for (const column of columns) {
-    const type = kind(column.type);
+    const type = columnKind(column.type);
     if (type !== 'string' && type !== 'numeric') continue;
     const label = document.createElement('label');
     const title = document.createElement('span');
@@ -164,8 +160,8 @@ async function connect() {
   const instance = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), worker);
   try {
     await instance.instantiate(bundle.mainModule, bundle.pthreadWorker);
-    await instance.open({ query: { castBigIntToDouble: false, castDecimalToDouble: false, castTimestampToDate: false } });
-    connection = await instance.connect();
+    await instance.open({ query: wasmQueryOptions });
+    connection = adaptWasmConnection(await instance.connect());
     database = instance;
   } catch {
     await instance.terminate();
@@ -185,11 +181,15 @@ async function updatePreview() {
     heading.textContent = column.name;
     heading.title = `${column.name} · ${column.type}`;
     const type = document.createElement('small');
-    type.textContent = typeNames[kind(column.type)];
+    type.textContent = typeNames[columnKind(column.type)];
     heading.append(type);
     head.append(heading);
   }
-  const data = (await adapter.runAndReadAll(`SELECT ${columns.map((column) => `${quote(column.name)}::VARCHAR AS ${quote(column.name)}`).join(', ')} FROM input LIMIT ${pageSize} OFFSET ${page * pageSize}`)).getRowObjectsJson();
+  const previewColumns = columns.map(({ name }) => {
+    const field = quoteIdentifier(name);
+    return `${field}::VARCHAR AS ${field}`;
+  });
+  const data = await readRows(connection!, `SELECT ${previewColumns.join(', ')} FROM input LIMIT ${pageSize} OFFSET ${page * pageSize}`);
   const body = document.createDocumentFragment();
   data.forEach((row, index) => {
     const tr = document.createElement('tr');
@@ -216,23 +216,15 @@ async function updatePreview() {
 
 async function compute() {
   const full = modeInput.value === 'full';
-  const started = performance.now();
   const settings = options();
-  const rowOptions = full ? {
+  if (full) loadingMessage.textContent = '本机统计中…';
+  const calculated = full ? await profileFullDataset(sourceFile, {
+    bins: settings.bins,
+    types: selectedRoles(),
     timeIndex: timeIndexInput.value || undefined,
     orderBy: orderByInput.value ? [orderByInput.value] : undefined,
-  } : {};
-  const fullOptions: FullProfileOptions = { ...rowOptions, bins: settings.bins, types: full ? selectedRoles() : undefined };
-  if (full) loadingMessage.textContent = '本机统计中…';
-  const calculated = full ? await profileFullDataset(sourceFile, fullOptions) :
-    { results: await profileDataset(adapter, 'input', columns, settings), tableData: undefined };
-  const data = calculated.tableData ?? await collectReportData(adapter, 'input', columns, rowOptions);
-  reportData = { ...data, tableName: sourceName };
-  reportRun = {
-    generatedAt: new Date().toISOString(), libraryVersion: version, durationMs: Math.round(performance.now() - started),
-    configuration: full ? { mode: 'full', ...fullOptions } : { ...settings },
-  };
-  results = calculated.results.map((row) => ({ ...row, table_name: sourceName }));
+  }) : await profileDataset(connection!, 'input', columns, settings);
+  results = calculated.map((row) => ({ ...row, table_name: sourceName }));
   fullResults = full;
 }
 
@@ -241,13 +233,12 @@ async function updateDataset(name: string, format: string, file?: File) {
   sourceFile = file;
   currentReport = '';
   results = [];
-  reportData = undefined;
-  reportRun = undefined;
   report.hidden = true;
   page = 0;
-  columns = (await adapter.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")).getRowObjectsJson() as ProfileColumn[];
+  columns = (await readRows(connection!, inputColumnsQuery)) as DuckDBColumn[];
   resetFullSettings();
-  total = Number((await adapter.runAndReadAll('SELECT count(*)::VARCHAR AS n FROM input')).getRowObjectsJson()[0].n);
+  const [{ n }] = await readRows(connection!, 'SELECT count(*)::VARCHAR AS n FROM input');
+  total = Number(n);
   element('dataset-name').textContent = sourceName;
   element('dataset-meta').textContent = `${total.toLocaleString()} 行 · ${columns.length} 列`;
   document.querySelector('.file-mark')!.textContent = format;
@@ -265,8 +256,6 @@ function render() {
   const scroll = previous?.scrollingElement?.scrollTop ?? 0;
   currentReport = renderReport(results, {
     language, theme, title: language === 'en-US' ? 'Data profile' : '数据画像报告',
-    tableData: reportData ? [reportData] : undefined,
-    run: reportRun,
   });
   report.onload = () => {
     for (const { id, open } of disclosures) {
@@ -292,7 +281,7 @@ function render() {
 
 async function restore() {
   await connect();
-  await connection!.query(sampleSQL);
+  await connection!.run(sampleSQL);
   await updateDataset('电商订单 · 预设数据', 'CSV');
 }
 
@@ -302,20 +291,16 @@ async function upload(file: File) {
   try { format = fileFormat(file); } catch (error) { showError(error); return; }
   await run(async () => {
     await connect();
+    const session = connection!;
     const name = `upload.${format}`;
     await database!.registerFileBuffer(name, new Uint8Array(await file.arrayBuffer()));
-    let transaction = false;
     try {
-      await connection!.query('BEGIN TRANSACTION');
-      transaction = true;
-      const reader = format === 'csv' ? "read_csv_auto('upload.csv', header = true)" : format === 'json' ? "read_json_auto('upload.json')" : "read_parquet('upload.parquet')";
-      await connection!.query(`CREATE OR REPLACE TABLE input AS SELECT * FROM ${reader}`);
-      const schema = (await adapter.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")).getRowObjectsJson();
-      if (!schema.length || schema.length > 200) throw new Error('请提供包含 1–200 列的数据。');
-      await connection!.query('COMMIT');
-      transaction = false;
+      await withTransaction(session, async () => {
+        await session.run(`CREATE OR REPLACE TABLE input AS SELECT * FROM ${fileSource(format, name)}`);
+        const schema = await readRows(session, inputColumnsQuery);
+        if (!schema.length || schema.length > 200) throw new Error('请提供包含 1–200 列的数据。');
+      });
     } finally {
-      if (transaction) await connection!.query('ROLLBACK');
       await database!.dropFile(name);
     }
     await updateDataset(file.name, format.toUpperCase(), file);

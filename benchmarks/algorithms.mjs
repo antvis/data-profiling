@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { profile } from '../dist/index.js';
+import { ALL_METRICS, profile } from 'data_profiling';
 
-const rows = Number(process.argv[2] ?? 200000);
+const rows = Number(process.argv[2] ?? 2000);
 assert.ok(Number.isSafeInteger(rows) && rows > 3);
 const instance = await DuckDBInstance.create(':memory:', { threads: '1', memory_limit: '512MB' });
 const connection = await instance.connect();
@@ -12,10 +12,16 @@ try {
   await connection.run(
     `CREATE TABLE input AS SELECT i AS idx, sin(i*.7)+i%3 AS value, 'Hello 中文 word_' || (i%7)::VARCHAR AS text FROM range(${rows})t(i)`
   );
-  const columns = (
-    await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")
-  ).getRowObjectsJson();
+  const columns = [
+    { name: 'idx', type: 'BIGINT' },
+    { name: 'value', type: 'DOUBLE' },
+    { name: 'text', type: 'VARCHAR' },
+  ];
   const report = { rows, threads: 1, memory_limit: '512MB', cases: [] };
+  const ordered = {
+    timeIndex: 'idx',
+    types: { value: 'timeseries', text: 'text' },
+  };
   const cases = [
     [
       'native',
@@ -35,8 +41,7 @@ try {
     [
       'algorithms',
       {
-        timeIndex: 'idx',
-        types: { value: 'timeseries', text: 'text' },
+        ...ordered,
         metrics: [
           'row_count',
           'quantiles',
@@ -48,28 +53,30 @@ try {
           'acf',
           'gap_count',
         ],
-        maxlag: 2,
-        autolag: null,
-        lags: 5,
       },
     ],
+    ['full', { ...ordered, metrics: ALL_METRICS }],
   ];
   for (const [name, options] of cases) {
     const run = async () => {
       const start = performance.now();
-      const results = await profile(connection, 'input', columns, options);
+      const results = await profile({ connection, table: 'input', columns, ...options });
       const ms = performance.now() - start;
       assert.deepEqual(results.find((row) => row.metric === 'row_count')?.value, {
         type: 'integer',
         value: String(rows),
       });
-      if (name === 'algorithms') {
+      if (name !== 'native') {
         const histogram = results.find((row) => row.metric === 'numeric_histogram' && row.columns[0] === 'value').value;
         assert.equal(histogram.type, 'object');
         assert.equal(
           histogram.value.counts.value.reduce((sum, value) => sum + BigInt(value.value), 0n),
           BigInt(rows)
         );
+      }
+      if (name === 'full') {
+        assert.deepEqual(results.find(({ metric, columns }) => metric === 'value_counts' && columns[0] === 'idx')?.value.value.length, rows);
+        assert.ok(results.some(({ metric }) => metric === 'chi_squared_p_value'));
       }
       return ms;
     };

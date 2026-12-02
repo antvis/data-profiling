@@ -1,6 +1,7 @@
 import type { BigIntStats } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import * as metricIds from './dictionary.js';
 import type { MetricValue } from '../types.js';
 import { addCount, compare, frequencies, histogram, histogramValue, integer, list, number, object, string, undefinedValue, type HistogramOptions } from './values.js';
 
@@ -72,6 +73,49 @@ function localSecond(ms: bigint) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+const fileTimeMetrics = [
+  ['mtimeMs', metricIds.FILE_MODIFIED_TIME_COUNTS],
+  ['atimeMs', metricIds.FILE_ACCESS_TIME_COUNTS],
+  ['ctimeMs', metricIds.FILE_METADATA_CHANGE_TIME_COUNTS],
+] as const;
+
+const imageSizeMetrics = [
+  ['width', metricIds.MIN_IMAGE_WIDTH, metricIds.MAX_IMAGE_WIDTH, metricIds.MEAN_IMAGE_WIDTH, metricIds.MEDIAN_IMAGE_WIDTH],
+  ['height', metricIds.MIN_IMAGE_HEIGHT, metricIds.MAX_IMAGE_HEIGHT, metricIds.MEAN_IMAGE_HEIGHT, metricIds.MEDIAN_IMAGE_HEIGHT],
+  ['area', metricIds.MIN_IMAGE_AREA, metricIds.MAX_IMAGE_AREA, metricIds.MEAN_IMAGE_AREA, metricIds.MEDIAN_IMAGE_AREA],
+] as const;
+
+function imageSizeStatistics(dimensions: ReadonlyMap<string, bigint>, wanted: ReadonlySet<string>, emit: Emit) {
+  const size = (key: string) => key.split(',').map(Number);
+  if (wanted.has(metricIds.IMAGE_DIMENSION_COUNTS)) emit(metricIds.IMAGE_DIMENSION_COUNTS, frequencies(dimensions,
+    (key) => list(size(key).map(integer)), (a, b) => size(a)[0] - size(b)[0] || size(a)[1] - size(b)[1]));
+  for (const [name, min, max, mean, median] of imageSizeMetrics) {
+    if (![min, max, mean, median].some((metric) => wanted.has(metric))) continue;
+    const values = new Map<number, bigint>();
+    for (const [key, count] of dimensions) {
+      const [w, h] = size(key);
+      addCount(values, name === 'width' ? w : name === 'height' ? h : w * h, count);
+    }
+    let low = Infinity, high = -Infinity, sum = 0, total = 0n;
+    const sorted = [...values].sort(([a], [b]) => a - b);
+    for (const [value, count] of sorted) {
+      low = Math.min(low, value); high = Math.max(high, value);
+      total += count; sum += value * Number(count);
+    }
+    const at = (position: bigint) => {
+      for (const [value, count] of sorted) {
+        if (position < count) return value;
+        position -= count;
+      }
+      return 0;
+    };
+    if (wanted.has(min)) emit(min, total ? integer(low) : undefinedValue);
+    if (wanted.has(max)) emit(max, total ? integer(high) : undefinedValue);
+    if (wanted.has(mean)) emit(mean, total ? number(sum / Number(total)) : undefinedValue);
+    if (wanted.has(median)) emit(median, total ? number((at((total - 1n) / 2n) + at(total / 2n)) / 2) : undefinedValue);
+  }
+}
+
 export function resourceStatistics(fileRoot: string | undefined) {
   let root: Promise<string> | undefined;
   const paths = new Map<string, Promise<string>>();
@@ -99,28 +143,27 @@ export function resourceStatistics(fileRoot: string | undefined) {
   }
 
   return async (counts: ReadonlyMap<string, bigint>, wanted: ReadonlySet<string>, options: HistogramOptions, emit: Emit) => {
-    const fileMetrics = [...wanted].some((metric) => metric.startsWith('file_'));
-    const imageMetrics = [...wanted].some((metric) => metric.includes('image') || metric.startsWith('exif_'));
+    const fileMetrics = Object.keys(metricIds.dictionary.column.file).some((metric) => wanted.has(metric));
+    const imageMetrics = Object.keys(metricIds.dictionary.column.image).some((metric) => wanted.has(metric));
     if (!fileMetrics && !imageMetrics) return;
     const sizes = new Map<number, bigint>();
     const files: MetricValue[] = [];
-    const dates = { modified: new Map<string, bigint>(), access: new Map<string, bigint>(), metadata_change: new Map<string, bigint>() };
+    const dates = fileTimeMetrics.filter(([, metric]) => wanted.has(metric))
+      .map(([field, metric]) => ({ field, metric, counts: new Map<string, bigint>() }));
     const dimensions = new Map<string, bigint>();
     const hashes = new Map<string, bigint>();
     const tags = new Map<string, bigint>();
     const exifValues = new Map<string, Map<string, bigint>>();
     let truncated = 0n;
-    const exif = wanted.has('exif_tag_counts') || wanted.has('exif_value_counts');
-    const hash = wanted.has('duplicate_image_hash_count');
+    const exif = wanted.has(metricIds.EXIF_TAG_COUNTS) || wanted.has(metricIds.EXIF_VALUE_COUNTS);
+    const hash = wanted.has(metricIds.DUPLICATE_IMAGE_HASH_COUNT);
     for (const [raw, count] of [...counts].sort(([a], [b]) => compare(a, b))) {
       const path = await canonical(raw);
       if (fileMetrics) {
         const info = await fileStat(path);
-        if (wanted.has('file_size_bytes')) files.push(object({ path: string(raw), bytes: integer(info.size), count: integer(count) }));
-        if (wanted.has('file_size_histogram')) addCount(sizes, Number(info.size), count);
-        for (const [key, time] of [['modified', info.mtimeMs], ['access', info.atimeMs], ['metadata_change', info.ctimeMs]] as const) {
-          if (wanted.has(`file_${key}_time_counts`)) addCount(dates[key], localSecond(time), count);
-        }
+        if (wanted.has(metricIds.FILE_SIZE_BYTES)) files.push(object({ path: string(raw), bytes: integer(info.size), count: integer(count) }));
+        if (wanted.has(metricIds.FILE_SIZE_HISTOGRAM)) addCount(sizes, Number(info.size), count);
+        for (const date of dates) addCount(date.counts, localSecond(info[date.field]), count);
       }
       if (imageMetrics) {
         const key = JSON.stringify([path, exif, hash]);
@@ -137,44 +180,16 @@ export function resourceStatistics(fileRoot: string | undefined) {
       }
     }
     if (fileMetrics) {
-      emit('file_size_bytes', list(files));
-      if (wanted.has('file_size_histogram')) emit('file_size_histogram', histogramValue(histogram(sizes, options), options.density));
-      for (const [key, counts] of Object.entries(dates)) {
-        if (wanted.has(`file_${key}_time_counts`)) emit(`file_${key}_time_counts`, frequencies(counts, string, compare));
-      }
+      emit(metricIds.FILE_SIZE_BYTES, list(files));
+      if (wanted.has(metricIds.FILE_SIZE_HISTOGRAM)) emit(metricIds.FILE_SIZE_HISTOGRAM, histogramValue(histogram(sizes, options)));
+      for (const date of dates) emit(date.metric, frequencies(date.counts, string, compare));
     }
     if (!imageMetrics) return;
-    emit('truncated_image_count', integer(truncated));
-    emit('duplicate_image_hash_count', integer([...hashes.values()].reduce((sum, count) => sum + count - 1n, 0n)));
-    if (wanted.has('exif_tag_counts')) emit('exif_tag_counts', frequencies(tags, string, compare));
-    if (wanted.has('exif_value_counts')) emit('exif_value_counts', object(Object.fromEntries([...exifValues]
+    emit(metricIds.TRUNCATED_IMAGE_COUNT, integer(truncated));
+    emit(metricIds.DUPLICATE_IMAGE_HASH_COUNT, integer([...hashes.values()].reduce((sum, count) => sum + count - 1n, 0n)));
+    if (wanted.has(metricIds.EXIF_TAG_COUNTS)) emit(metricIds.EXIF_TAG_COUNTS, frequencies(tags, string, compare));
+    if (wanted.has(metricIds.EXIF_VALUE_COUNTS)) emit(metricIds.EXIF_VALUE_COUNTS, object(Object.fromEntries([...exifValues]
       .map(([name, values]) => [name, frequencies(values, string, compare)]))));
-    const size = (key: string) => key.split(',').map(Number);
-    if (wanted.has('image_dimension_counts')) emit('image_dimension_counts', frequencies(dimensions,
-      (key) => list(size(key).map(integer)), (a, b) => size(a)[0] - size(b)[0] || size(a)[1] - size(b)[1]));
-    for (const name of ['width', 'height', 'area'] as const) {
-      const values = new Map<number, bigint>();
-      for (const [key, count] of dimensions) {
-        const [w, h] = size(key);
-        addCount(values, name === 'width' ? w : name === 'height' ? h : w * h, count);
-      }
-      let low = Infinity, high = -Infinity, sum = 0, total = 0n;
-      const sorted = [...values].sort(([a], [b]) => a - b);
-      for (const [value, count] of sorted) {
-        low = Math.min(low, value); high = Math.max(high, value);
-        total += count; sum += value * Number(count);
-      }
-      const at = (position: bigint) => {
-        for (const [value, count] of sorted) {
-          if (position < count) return value;
-          position -= count;
-        }
-        return 0;
-      };
-      emit(`min_image_${name}`, total ? integer(low) : undefinedValue);
-      emit(`max_image_${name}`, total ? integer(high) : undefinedValue);
-      emit(`mean_image_${name}`, total ? number(sum / Number(total)) : undefinedValue);
-      emit(`median_image_${name}`, total ? number((at((total - 1n) / 2n) + at(total / 2n)) / 2) : undefinedValue);
-    }
+    imageSizeStatistics(dimensions, wanted, emit);
   };
 }

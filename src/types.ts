@@ -1,4 +1,4 @@
-/** Tagged JSON values shared by the SQL decoder, specialized metrics, and offline renderer. */
+/** Tagged JSON values shared by metric calculations and the offline renderer. */
 export type MetricValue =
   | { type: 'integer' | 'decimal'; value: string }
   | { type: 'number'; value: number | 'NaN' | 'Infinity' | '-Infinity' }
@@ -17,18 +17,6 @@ export interface ProfileResult {
   metric: string;
   parameters: Record<string, unknown>;
   value: MetricValue;
-}
-
-export interface ProfileSkip {
-  table_name: string;
-  columns: string[];
-  metric: string;
-  reason: 'unsupported_type' | 'cardinality_limit';
-}
-
-export interface ProfileDiagnostics {
-  results: ProfileResult[];
-  skipped: ProfileSkip[];
 }
 
 /** Decode DuckDB scalars without rounding exact values through JavaScript numbers. */

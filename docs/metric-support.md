@@ -8,14 +8,14 @@ The 149 metric IDs in `profile()` include aliases and cover [126 single-column m
 
 String columns default to categorical. Assign text, URL, path, file and image roles with `types`. Date/time covers DuckDB `DATE` and `TIMESTAMP` variants. Date string means a string column assigned `date`, and time series means a numeric column assigned `timeseries`. Unrecognized types include `LIST` and `STRUCT`. For these types, `is_orderable` returns `false`.
 
-- `top_values` defaults to three entries and skips a column when its distinct non-missing values exceed 50% of the total row count. Set `maxDistinctRatio` to change the threshold. For date strings, top values and lengths use the original strings. Temporal bounds use successfully parsed dates.
-- The four monotonicity metrics require `orderBy` or `timeIndex`. Stationarity, seasonality, gap metrics, `acf` and `pacf` require a numeric or temporal `timeIndex` with no missing values. These time-series metrics use explicitly assigned `timeseries` columns. When none are assigned, they use the numeric columns other than the index.
+- `top_values` returns up to `limit` entries per column and defaults to three. For date strings, top values and lengths use the original strings. Temporal bounds use successfully parsed dates.
+- The four monotonicity metrics require `orderBy` or `timeIndex`. Stationarity, seasonality, gap metrics, `acf` and `pacf` require a numeric or temporal `timeIndex` with valid, finite values. These time-series metrics use explicitly assigned `timeseries` columns. When none are assigned, they use the numeric columns other than the index.
 - File metadata and image content metrics require paths readable on the machine running the profile. Text metrics on file and image columns analyze their path strings.
 
 字符串默认归为类别。文本、URL、路径、文件和图像通过 `types` 显式指定。原生日期时间包括 DuckDB 的 `DATE` 和各类 `TIMESTAMP`。日期字符串指指定为 `date` 的字符串列，时序数值指指定为 `timeseries` 的数值列。未识别类型包括 `LIST`、`STRUCT` 等，这些列的 `is_orderable` 返回 `false`。
 
-- `top_values` 默认取前 3 项。不同非缺失值数超过总行数的 50% 时跳过该列，可通过 `maxDistinctRatio` 调整阈值。日期字符串的高频值和长度按原文计算，时间边界按成功解析的日期计算。
-- 四项单调性指标需要 `orderBy` 或 `timeIndex`。平稳性、季节性、缺口指标以及 `acf`、`pacf` 需要无缺失的数值或日期时间索引 `timeIndex`。指定 `timeseries` 角色时，只对这些列计算时序指标。省略该角色时，使用索引以外的数值列。
+- `top_values` 每列最多返回 `limit` 项，默认 3 项。日期字符串的高频值和长度按原文计算，时间边界按成功解析的日期计算。
+- 四项单调性指标需要 `orderBy` 或 `timeIndex`。平稳性、季节性、缺口指标以及 `acf`、`pacf` 需要数值或日期时间索引 `timeIndex`，索引值须有效且有限。指定 `timeseries` 角色时，只对这些列计算时序指标。省略该角色时，使用索引以外的数值列。
 - 文件元数据和图像内容统计需要运行画像的机器能读取相应路径。文件和图像列的字符、词频等文本指标分析的是路径字符串。
 
 | Metric ID / 指标 | Numeric / 数值 | Categorical / 类别 | Boolean / 布尔 | Date/time / 原生日期时间 | Text / 文本 | Date string / 日期字符串 | URL | Path / 路径 | File / 文件 | Image / 图像 | Time series / 时序数值 | Unrecognized / 未识别类型 |

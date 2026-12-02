@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { automaticBins, histogramEdges, maxAutomaticChiBins } from './histogram.js';
 import { scalar, type MetricValue } from '../types.js';
 
 export const integer = (value: bigint | string | number) => scalar('integer', value);
@@ -50,7 +51,7 @@ export function preciseQuantiles(counts: ReadonlyMap<string, bigint>, points: re
     const index = BigInt(rank.floor().toFixed(0));
     const fraction = position === undefined ? rank.minus(rank.floor()) : new Exact(position - Math.floor(position));
     const a = at(index), b = fraction.isZero() ? a : at(index + 1n);
-    const exact = decimal || a.value.abs().gt(2 ** 53) || b.value.abs().gt(2 ** 53);
+    const exact = decimal || a.value.abs().gt(Number.MAX_SAFE_INTEGER) || b.value.abs().gt(Number.MAX_SAFE_INTEGER);
     if (!exact) return [String(point), number(a.value.toNumber() + (b.value.toNumber() - a.value.toNumber()) * fraction.toNumber())];
     if (!decimal && fraction.isZero()) return [String(point), integer(a.raw)];
     const scale = Math.max(a.raw.split('.')[1]?.length ?? 0, b.raw.split('.')[1]?.length ?? 0) + Math.max(1, fraction.decimalPlaces());
@@ -58,7 +59,7 @@ export function preciseQuantiles(counts: ReadonlyMap<string, bigint>, points: re
   })));
 }
 
-export interface HistogramOptions { bins?: number; maxBins?: number; density?: boolean }
+export interface HistogramOptions { bins?: number; maxBins?: number }
 export interface Histogram { counts: bigint[]; edges: number[] }
 
 export function histogram(counts: ReadonlyMap<number, bigint>, options: HistogramOptions, auto = false): Histogram {
@@ -66,10 +67,8 @@ export function histogram(counts: ReadonlyMap<number, bigint>, options: Histogra
   if (!sorted.length) return { counts: [], edges: [] };
   const first = sorted[0][0], last = sorted.at(-1)![0];
   if (first === last) {
-    const epsilon = first ? Math.abs(first) * 0.1 : 0.5;
-    return { counts: [sorted[0][1]], edges: [first - epsilon, last + epsilon] };
+    return { counts: [sorted[0][1]], edges: histogramEdges(first, last, 1) };
   }
-  const span = last - first;
   const maximum = options.maxBins ?? 250;
   let bins = Math.min(options.bins ?? 50, sorted.length, maximum);
   if (auto || bins === 0) {
@@ -84,15 +83,12 @@ export function histogram(counts: ReadonlyMap<number, bigint>, options: Histogra
         return last;
       };
       const low = at(Math.floor(rank)), high = at(Math.ceil(rank));
-      return low + (high - low) * (rank % 1);
+      const fraction = rank % 1;
+      return Number.isFinite(high - low) ? low + (high - low) * fraction : (1 - fraction) * low + fraction * high;
     };
-    const fd = 2 * (weighted(.75) - weighted(.25)) / Math.cbrt(size);
-    const sturges = span / (Math.log2(size) + 1);
-    bins = Math.max(1, Math.ceil(span / (fd > 0 ? Math.min(fd, sturges) : sturges)));
-    if (!auto) bins = Math.min(bins, maximum);
+    bins = automaticBins(first, last, weighted(0.25), weighted(0.75), size, auto ? maxAutomaticChiBins : maximum);
   }
-  if (!Number.isSafeInteger(bins) || bins > 100000) throw new Error('Automatic histogram exceeds 100000 bins');
-  const edges = [...new Set(Array.from({ length: bins + 1 }, (_, i) => i === bins ? last : first + i * (span / bins)))];
+  const edges = histogramEdges(first, last, bins);
   const frequencies = Array<bigint>(edges.length - 1).fill(0n);
   let index = 0;
   for (const [value, count] of sorted) {
@@ -102,10 +98,9 @@ export function histogram(counts: ReadonlyMap<number, bigint>, options: Histogra
   return { counts: frequencies, edges };
 }
 
-export function histogramValue({ counts, edges }: Histogram, density = false, formatEdge: (value: number) => MetricValue = number): MetricValue {
-  const total = density ? Number(counts.reduce((sum, count) => sum + count, 0n)) : 0;
+export function histogramValue({ counts, edges }: Histogram, formatEdge: (value: number) => MetricValue = number): MetricValue {
   return object({
-    counts: list(counts.map((count, i) => density ? number(Number(count) / (total * (edges[i + 1] - edges[i]))) : integer(count))),
+    counts: list(counts.map(integer)),
     edges: list(edges.map(formatEdge)),
   });
 }

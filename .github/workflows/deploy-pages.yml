@@ -25,18 +25,22 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-      - name: Install dependencies
+      - name: Install library dependencies
         run: npm install --no-audit --no-fund
-      - name: Run tests
+      - name: Test library
         run: npm test
+      - name: Install site dependencies
+        run: npm --prefix site install --no-audit --no-fund
+      - name: Test website
+        run: npm --prefix site test
       - name: Build website
-        run: npm run build:site
+        run: npm --prefix site run build
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Upload website artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: build
+          path: site/dist
 
   deploy:
     needs: build

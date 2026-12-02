@@ -1,0 +1,340 @@
+import {
+  isDecimalType,
+  isFloatingPointType,
+  quoteLiteral,
+  temporalKind,
+  timestampNanosecondsSql,
+  type columnKind,
+} from '../duckdb.js';
+import type { MetricValue } from '../types.js';
+import * as metricIds from './dictionary.js';
+
+type ColumnInput = {
+  value: string;
+  type: string;
+  kind: ReturnType<typeof columnKind>;
+};
+
+type ColumnSql = { expression: string; type: MetricValue['type'] };
+type ColumnSqlBuilder = (column: ColumnInput) => ColumnSql | undefined;
+
+const typeLabels = {
+  numeric: 'Numeric',
+  string: 'Categorical',
+  boolean: 'Boolean',
+  date: 'DateTime',
+  unknown: 'Unsupported',
+};
+
+function scalarColumnType(type: string): MetricValue['type'] {
+  if (isDecimalType(type)) return 'decimal';
+  if (isFloatingPointType(type)) return 'number';
+  return temporalKind(type) ?? 'integer';
+}
+
+function interpolatedColumnType(type: string): MetricValue['type'] {
+  return isDecimalType(type) || /^BIGNUM$/i.test(type)
+    ? scalarColumnType(type)
+    : 'number';
+}
+
+function finiteInputFilter({ value, type, kind }: ColumnInput): string {
+  return kind === 'date' || isFloatingPointType(type)
+    ? ` FILTER (WHERE isfinite(${value}))`
+    : '';
+}
+
+function dispersionResult(
+  { value, type }: ColumnInput,
+  expression: string,
+): ColumnSql {
+  return {
+    expression: isFloatingPointType(type)
+      ? `CASE WHEN count(*) FILTER (WHERE isinf(${value})) > 0 THEN 'NaN'::DOUBLE ELSE ${expression} END`
+      : expression,
+    type: 'number',
+  };
+}
+
+function zeroForConstantSamples(
+  value: string,
+  filter: string,
+  expression: string,
+  minimum: number,
+): string {
+  return `CASE WHEN count(${value})${filter} >= ${minimum} AND min(${value})${filter} = max(${value})${filter} THEN 0 ELSE ${expression} END`;
+}
+
+export const columnStatisticsSql: Readonly<
+  Partial<Record<string, ColumnSqlBuilder>> &
+    Record<
+      | keyof typeof metricIds.dictionary.column.missingness
+      | keyof typeof metricIds.dictionary.column.numericSummary
+      | keyof typeof metricIds.dictionary.column.columnTypes,
+      ColumnSqlBuilder
+    >
+> = {
+  // Missingness
+  [metricIds.MISSING_COUNT]: ({ value }) => ({
+    expression: `count(*) - count(${value})`,
+    type: 'integer',
+  }),
+  [metricIds.NULL_COUNT]: ({ value }) => ({
+    expression: `count(*) - count(${value})`,
+    type: 'integer',
+  }),
+  [metricIds.OBSERVATION_COUNT]: () => ({
+    expression: 'count(*)',
+    type: 'integer',
+  }),
+  [metricIds.PRESENT_COUNT]: ({ value }) => ({
+    expression: `count(${value})`,
+    type: 'integer',
+  }),
+  [metricIds.MISSING_RATE]: ({ value }) => ({
+    expression: `coalesce((count(*) - count(${value})) / nullif(count(*), 0), 0)`,
+    type: 'number',
+  }),
+
+  // Cardinality
+  [metricIds.DISTINCT_COUNT]: ({ value, kind }) =>
+    kind === 'unknown'
+      ? undefined
+      : {
+          expression: `count(DISTINCT ${value})`,
+          type: 'integer',
+        },
+  [metricIds.DUPLICATE_COUNT]: ({ value }) => ({
+    expression: `count(${value}) - count(DISTINCT ${value})`,
+    type: 'integer',
+  }),
+  [metricIds.DISTINCT_RATE]: ({ value, kind }) =>
+    kind === 'unknown'
+      ? undefined
+      : {
+          expression: `coalesce(count(DISTINCT ${value}) / nullif(count(${value}), 0), 0)`,
+          type: 'number',
+        },
+  [metricIds.IS_UNIQUE]: ({ value }) => ({
+    expression: `count(${value}) > 0 AND count(${value}) = count(DISTINCT ${value})`,
+    type: 'boolean',
+  }),
+
+  // Bounds
+  [metricIds.MIN]: (column) => {
+    const { value, type, kind } = column;
+    if (kind !== 'numeric' && kind !== 'date') return undefined;
+    const filter = kind === 'date' ? finiteInputFilter(column) : '';
+    return {
+      expression: `min(${value})${filter}`,
+      type: scalarColumnType(type),
+    };
+  },
+  [metricIds.MAX]: (column) => {
+    const { value, type, kind } = column;
+    if (kind !== 'numeric' && kind !== 'date') return undefined;
+    const filter = kind === 'date' ? finiteInputFilter(column) : '';
+    return {
+      expression: `max(${value})${filter}`,
+      type: scalarColumnType(type),
+    };
+  },
+
+  // Text length
+  [metricIds.MIN_LENGTH]: ({ value, kind }) =>
+    kind === 'string'
+      ? { expression: `min(length(${value}::VARCHAR))`, type: 'integer' }
+      : undefined,
+  [metricIds.MAX_LENGTH]: ({ value, kind }) =>
+    kind === 'string'
+      ? { expression: `max(length(${value}::VARCHAR))`, type: 'integer' }
+      : undefined,
+  [metricIds.MEAN_LENGTH]: ({ value, kind }) =>
+    kind === 'string'
+      ? { expression: `avg(length(${value}::VARCHAR))`, type: 'number' }
+      : undefined,
+  [metricIds.MEDIAN_LENGTH]: ({ value, kind }) =>
+    kind === 'string'
+      ? { expression: `median(length(${value}::VARCHAR))`, type: 'number' }
+      : undefined,
+
+  // Numeric summaries
+  [metricIds.MEAN]: ({ value, kind }) =>
+    kind === 'numeric'
+      ? {
+          expression: `avg(${value})`,
+          type: 'number',
+        }
+      : undefined,
+  [metricIds.SUM]: ({ value, type, kind }) => {
+    if (kind !== 'numeric') return undefined;
+    return {
+      expression: `sum(${value})`,
+      type: /^UHUGEINT$/i.test(type) ? 'number' : scalarColumnType(type),
+    };
+  },
+  [metricIds.STDDEV]: (column) =>
+    column.kind === 'numeric'
+      ? dispersionResult(
+          column,
+          `stddev_samp(${column.value})${finiteInputFilter(column)}`,
+        )
+      : undefined,
+  [metricIds.MEDIAN]: ({ value, type, kind }) =>
+    kind === 'numeric'
+      ? {
+          expression: `median(${value})`,
+          type: interpolatedColumnType(type),
+        }
+      : undefined,
+  [metricIds.VARIANCE_SAMP]: (column) =>
+    column.kind === 'numeric'
+      ? dispersionResult(
+          column,
+          `var_samp(${column.value})${finiteInputFilter(column)}`,
+        )
+      : undefined,
+  [metricIds.STDDEV_SAMP]: (column) =>
+    column.kind === 'numeric'
+      ? dispersionResult(
+          column,
+          `stddev_samp(${column.value})${finiteInputFilter(column)}`,
+        )
+      : undefined,
+  [metricIds.CV]: (column) => {
+    const { value, kind } = column;
+    if (kind !== 'numeric') return undefined;
+    const filter = finiteInputFilter(column);
+    return dispersionResult(
+      column,
+      `stddev_samp(${value})${filter} / nullif(avg(${value})${filter}, 0)`,
+    );
+  },
+  [metricIds.SKEWNESS]: (column) => {
+    const { value, kind } = column;
+    if (kind !== 'numeric') return undefined;
+    const filter = finiteInputFilter(column);
+    const expression = zeroForConstantSamples(
+      value,
+      filter,
+      `skewness(${value})${filter}`,
+      3,
+    );
+    return dispersionResult(column, expression);
+  },
+  [metricIds.EXCESS_KURTOSIS]: (column) => {
+    const { value, kind } = column;
+    if (kind !== 'numeric') return undefined;
+    const filter = finiteInputFilter(column);
+    const expression = zeroForConstantSamples(
+      value,
+      filter,
+      `kurtosis(${value})${filter}`,
+      4,
+    );
+    return dispersionResult(column, expression);
+  },
+  [metricIds.RANGE]: ({ value, type, kind }) => {
+    if (kind !== 'numeric') return undefined;
+    return {
+      expression: `max(${value}) - min(${value})`,
+      type: scalarColumnType(type),
+    };
+  },
+  [metricIds.IQR]: ({ value, type, kind }) => {
+    if (kind !== 'numeric') return undefined;
+    return {
+      expression: `quantile_cont(${value}, 0.75) - quantile_cont(${value}, 0.25)`,
+      type: interpolatedColumnType(type),
+    };
+  },
+  [metricIds.MAD]: ({ value, type, kind }) =>
+    kind === 'numeric'
+      ? {
+          expression: `mad(${value})`,
+          type: interpolatedColumnType(type),
+        }
+      : undefined,
+
+  // Column types
+  [metricIds.PROFILING_TYPE]: ({ kind }) => ({
+    expression: quoteLiteral(typeLabels[kind]),
+    type: 'string',
+  }),
+  [metricIds.DECLARED_TYPE]: ({ type }) => ({
+    expression: quoteLiteral(type),
+    type: 'string',
+  }),
+  [metricIds.IS_GROUPABLE]: () => ({ expression: 'true', type: 'boolean' }),
+  [metricIds.IS_ORDERABLE]: ({ kind }) => ({
+    expression: kind === 'unknown' ? 'false' : 'true',
+    type: 'boolean',
+  }),
+
+  // Numeric special values
+  [metricIds.NEGATIVE_COUNT]: ({ value, kind }) =>
+    kind === 'numeric'
+      ? { expression: `count(*) FILTER (WHERE ${value} < 0)`, type: 'integer' }
+      : undefined,
+  [metricIds.NEGATIVE_RATE]: ({ value, kind }) =>
+    kind === 'numeric'
+      ? {
+          expression: `coalesce(count(*) FILTER (WHERE ${value} < 0) / nullif(count(*), 0), 0)`,
+          type: 'number',
+        }
+      : undefined,
+  [metricIds.ZERO_COUNT]: ({ value, kind }) =>
+    kind === 'numeric'
+      ? { expression: `count(*) FILTER (WHERE ${value} = 0)`, type: 'integer' }
+      : undefined,
+  [metricIds.ZERO_RATE]: ({ value, kind }) =>
+    kind === 'numeric'
+      ? {
+          expression: `coalesce(count(*) FILTER (WHERE ${value} = 0) / nullif(count(*), 0), 0)`,
+          type: 'number',
+        }
+      : undefined,
+  [metricIds.INFINITY_COUNT]: ({ value, type, kind }) => {
+    if (kind !== 'numeric') return undefined;
+    const predicate = isFloatingPointType(type) ? `isinf(${value})` : 'false';
+    return {
+      expression: `count(*) FILTER (WHERE ${predicate})`,
+      type: 'integer',
+    };
+  },
+  [metricIds.INFINITY_RATE]: ({ value, type, kind }) => {
+    if (kind !== 'numeric') return undefined;
+    const predicate = isFloatingPointType(type) ? `isinf(${value})` : 'false';
+    return {
+      expression: `coalesce(count(*) FILTER (WHERE ${predicate}) / nullif(count(*), 0), 0)`,
+      type: 'number',
+    };
+  },
+
+  // Date and time
+  [metricIds.MIN_TIMESTAMP]: (column) =>
+    column.kind === 'date'
+      ? {
+          expression: `min(${column.value})${finiteInputFilter(column)}`,
+          type: scalarColumnType(column.type),
+        }
+      : undefined,
+  [metricIds.MAX_TIMESTAMP]: (column) =>
+    column.kind === 'date'
+      ? {
+          expression: `max(${column.value})${finiteInputFilter(column)}`,
+          type: scalarColumnType(column.type),
+        }
+      : undefined,
+  [metricIds.TIME_SPAN]: (column) => {
+    const { value, type, kind } = column;
+    if (kind !== 'date') return undefined;
+    const date = temporalKind(type) === 'date';
+    const ticks = date ? value : timestampNanosecondsSql(value, type);
+    const filter = finiteInputFilter(column);
+    return {
+      expression: `(max(${ticks})${filter} - min(${ticks})${filter})${date ? '::HUGEINT * 86400000000000' : ''}`,
+      type: 'duration',
+    };
+  },
+};

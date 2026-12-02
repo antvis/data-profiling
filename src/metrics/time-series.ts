@@ -2,20 +2,15 @@ import { ndtr, ndtri } from './probability.js';
 import FFT from 'fft.js';
 import { inverse, Matrix, QrDecomposition, SingularValueDecomposition } from 'ml-matrix';
 import { Decimal } from 'decimal.js';
+import { isDecimalType, isFloatingPointType, temporalKind } from '../duckdb.js';
+import * as metricIds from './dictionary.js';
 import { scalar, type MetricValue } from '../types.js';
 import { numericRole, type Series } from './correlations.js';
 import { parseDate, timestamp } from './dates.js';
 import { boolean, integer, list, number, object } from './values.js';
 
-interface TimeOptions {
-  timeIndex?: string;
-  lags?: number;
-  significance?: number;
-  maxlag?: number;
-  autolag?: 'AIC' | 'BIC' | 't-stat' | null;
-}
-
 type Emit = (metric: string, columns: string[], value: MetricValue) => void;
+const significance = 0.05;
 const fftSize = (bins: number) => 2 ** Math.max(1, Math.ceil(Math.log2(bins)));
 const mean = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
@@ -101,15 +96,14 @@ function partialAutocorrelations(acf: readonly number[]) {
   return values;
 }
 
-function lagStatistics(values: readonly number[], options: TimeOptions, partial: boolean): MetricValue {
+function lagStatistics(values: readonly number[], acf: readonly number[], partial: boolean): MetricValue {
   if (!values.length) return number(null);
-  const lags = Math.min(options.lags ?? 100, Math.max(0, Math.floor(values.length / 2) - 1));
-  const acf = autocorrelations(values, lags);
+  const lags = acf.length - 1;
   const constant = Number.isFinite(values[0]) && values.every((value) => value === values[0]);
   const coefficients = partial
     ? constant ? [1, ...Array<number>(lags).fill(0)] : partialAutocorrelations(acf)
     : acf;
-  const scale = -ndtri((options.significance ?? 0.05) / 2) / Math.sqrt(values.length);
+  const scale = -ndtri(significance / 2) / Math.sqrt(values.length);
   let bartlett = 1;
   return list(coefficients.map((coefficient, lag) => {
     const width = lag === 0 ? 0 : scale * (partial ? 1 : Math.sqrt(bartlett));
@@ -119,7 +113,7 @@ function lagStatistics(values: readonly number[], options: TimeOptions, partial:
   }));
 }
 
-function fitAdf(values: readonly number[], differences: readonly number[], lag: number, start: number, term: number | undefined) {
+function fitAdf(values: readonly number[], differences: readonly number[], lag: number, start: number, testUnitRoot = false) {
   const count = differences.length - start, predictors = lag + 2;
   const design = new Matrix(count, predictors);
   const target = Matrix.columnVector(differences.slice(start));
@@ -144,36 +138,27 @@ function fitAdf(values: readonly number[], differences: readonly number[], lag: 
   const residuals = design.mmul(parameters).sub(target).getColumn(0);
   const rss = residuals.reduce((sum, value) => sum + value ** 2, 0);
   let statistic = NaN;
-  if (term !== undefined) {
-    const row = (pinv ?? inverse(upper)).getRow(term);
+  if (testUnitRoot) {
+    const row = (pinv ?? inverse(upper)).getRow(1);
     const variance = row.reduce((sum, value) => sum + value ** 2, 0) * rss / (count - rank);
-    statistic = parameters.get(term, 0) / Math.sqrt(variance);
+    statistic = parameters.get(1, 0) / Math.sqrt(variance);
   }
   return { rss, statistic, count, rank };
 }
 
-function adfProbability(values: readonly number[], options: TimeOptions) {
+function adfProbability(values: readonly number[]) {
   const allowed = Math.floor(values.length / 2) - 2;
-  const maxlag = options.maxlag ?? Math.min(allowed, Math.ceil(12 * (values.length / 100) ** 0.25));
-  if (maxlag < 0 || maxlag > allowed || !values.some((value) => value !== values[0]) || values.some((value) => !Number.isFinite(value))) return null;
+  const maxLag = Math.min(allowed, Math.ceil(12 * (values.length / 100) ** 0.25));
+  if (maxLag < 0 || !values.some((value) => value !== values[0]) || values.some((value) => !Number.isFinite(value))) return null;
   const differences = values.slice(1).map((value, i) => value - values[i]);
-  let lag = maxlag;
-  const autolag = options.autolag === undefined ? 'AIC' : options.autolag;
-  if (autolag === 't-stat') {
-    while (lag > 0) {
-      const { statistic } = fitAdf(values, differences, lag, maxlag, lag + 1);
-      if (Math.abs(statistic) >= 1.6448536269514722) break;
-      lag--;
-    }
-  } else if (autolag) {
-    let best = Infinity;
-    for (let candidate = 0; candidate <= maxlag; candidate++) {
-      const { rss, count, rank } = fitAdf(values, differences, candidate, maxlag, undefined);
-      const score = count * Math.log(rss / count) + (autolag === 'AIC' ? 2 : Math.log(count)) * rank;
-      if (score < best) { best = score; lag = candidate; }
-    }
+  let lag = maxLag;
+  let best = Infinity;
+  for (let candidate = 0; candidate <= maxLag; candidate++) {
+    const { rss, count, rank } = fitAdf(values, differences, candidate, maxLag);
+    const score = count * Math.log(rss / count) + 2 * rank;
+    if (score < best) { best = score; lag = candidate; }
   }
-  const { rss, statistic } = fitAdf(values, differences, lag, lag, 1);
+  const { rss, statistic } = fitAdf(values, differences, lag, lag, true);
   const energy = differences.reduce((sum, value) => sum + value ** 2, 0);
   if (Number.isNaN(statistic) || rss <= 64 * Number.EPSILON ** 2 * energy) return null;
   if (statistic < -18.83) return 0;
@@ -183,94 +168,131 @@ function adfProbability(values: readonly number[], options: TimeOptions) {
   return ndtr(coefficients.reduceRight((sum, coefficient) => sum * statistic + coefficient, 0));
 }
 
-export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet<string>, options: TimeOptions, emit: Emit) {
-  const indexColumn = series.find(({ name }) => name === options.timeIndex);
+type IndexValue = number | bigint;
+type IndexFormat = (value: IndexValue) => MetricValue;
+type DurationFormat = (value: IndexValue | null) => MetricValue;
+type EmitValue = (metric: string, value: MetricValue) => void;
+
+function indexDifference(a: IndexValue, b: IndexValue): IndexValue {
+  return typeof a === 'bigint' && typeof b === 'bigint' ? a - b : Number(a) - Number(b);
+}
+
+function timeIndexStatistics(index: readonly IndexValue[], seriesCount: number, asIndex: IndexFormat,
+  duration: DurationFormat, emit: EmitValue) {
+  let low = index[0]!, high = index[0]!, step = 0;
+  for (let i = 0; i < index.length; i++) {
+    const value = index[i]!;
+    if (value < low) low = value;
+    if (value > high) high = value;
+    if (i) step += Math.abs(Number(indexDifference(value, index[i - 1]!)));
+  }
+  emit(metricIds.TIME_SERIES_COUNT, integer(seriesCount));
+  emit(metricIds.TIME_INDEX_OBSERVATION_COUNT, integer(index.length));
+  emit(metricIds.TIME_INDEX_START, index.length ? asIndex(low) : number(null));
+  emit(metricIds.TIME_INDEX_END, index.length ? asIndex(high) : number(null));
+  emit(metricIds.MEAN_TIME_INDEX_STEP, duration(index.length > 1 ? step / (index.length - 1) : null));
+}
+
+function monotonicityStatistics(present: readonly unknown[], emit: EmitValue) {
+  let up = true, down = true, tied = false;
+  for (let i = 1; i < present.length; i++) {
+    const a = present[i - 1], b = present[i];
+    const order = typeof a === 'string' && typeof b === 'string' ? new Decimal(a).cmp(b) : Number(a) < Number(b) ? -1 : Number(a) > Number(b) ? 1 : 0;
+    up &&= order <= 0;
+    down &&= order >= 0;
+    tied ||= order === 0;
+  }
+  emit(metricIds.IS_NONDECREASING, boolean(up));
+  emit(metricIds.IS_NONINCREASING, boolean(down));
+  emit(metricIds.IS_STRICTLY_INCREASING, boolean(up && !tied));
+  emit(metricIds.IS_STRICTLY_DECREASING, boolean(down && !tied));
+}
+
+function gapStatistics(times: readonly IndexValue[], asIndex: IndexFormat, duration: DurationFormat,
+  zero: MetricValue, emit: EmitValue) {
+  const steps = times.slice(1).map((time, i) => indexDifference(time, times[i]));
+  const positive = steps.filter((step) => step > 0);
+  const threshold = 2 * mean(positive.map(Number));
+  const gaps = steps.flatMap((step, i) => Number(step) > threshold ? [{ step, endpoints: list([asIndex(times[i]), asIndex(times[i + 1])]) }] : []);
+  const lengths = gaps.map(({ step }) => Number(step));
+  const average = lengths.length ? mean(lengths) : 0;
+  const variance = lengths.length > 1 ? lengths.reduce((sum, length) => sum + (length - average) ** 2, 0) / (lengths.length - 1) : 0;
+  let low = gaps[0]?.step ?? 0, high = low;
+  for (const { step } of gaps) {
+    if (step < low) low = step;
+    if (step > high) high = step;
+  }
+  emit(metricIds.GAP_COUNT, integer(gaps.length));
+  emit(metricIds.GAP_ENDPOINTS, list(gaps.map(({ endpoints }) => endpoints)));
+  emit(metricIds.MIN_GAP, gaps.length ? duration(low) : zero);
+  emit(metricIds.MAX_GAP, gaps.length ? duration(high) : zero);
+  emit(metricIds.MEAN_GAP, gaps.length ? duration(average) : zero);
+  emit(metricIds.STDDEV_GAP_SAMP, gaps.length > 1 ? duration(Math.sqrt(variance)) : zero);
+}
+
+export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet<string>, timeIndex: string | undefined, emit: Emit, sortParsedIndex: boolean) {
+  const indexColumn = series.find(({ name }) => name === timeIndex);
   const temporal = indexColumn?.role === 'date';
   const index = indexColumn?.values.map((raw) => {
-    if (temporal) return parseDate(raw);
-    if (raw == null) return null;
-    return /^-?\d+$/.test(String(raw)) && !/^(FLOAT|DOUBLE|REAL|DECIMAL|NUMERIC)/i.test(indexColumn.type) ? BigInt(String(raw)) : Number(raw);
+    const value = temporal ? parseDate(raw) : raw == null ? null
+      : /^-?\d+$/.test(String(raw)) && !isFloatingPointType(indexColumn.type) && !isDecimalType(indexColumn.type)
+        ? BigInt(String(raw)) : Number(raw);
+    if (value == null || Number.isNaN(value)) throw new Error('timeIndex must not contain missing values');
+    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('timeIndex must not contain infinite values');
+    return value;
   }) ?? [];
-  if (index.some((value) => value == null || Number.isNaN(value))) throw new Error('timeIndex must not contain missing values');
-  const usable = series.filter(({ name, role }) => name !== options.timeIndex && numericRole(role));
+  const order = sortParsedIndex
+    ? index.map((_, i) => i).sort((a, b) => index[a] < index[b] ? -1 : index[a] > index[b] ? 1 : 0)
+    : undefined;
+  const usable = series.filter(({ name, role }) => name !== timeIndex && numericRole(role));
   const timeSeries = usable.filter(({ role }) => role === 'timeseries');
   const selected = new Set(timeSeries.length ? timeSeries : usable);
-  const asIndex = (value: number | bigint): MetricValue => temporal ? timestamp(BigInt(value), /TZ|TIME ZONE/i.test(indexColumn!.type) ? 'timestamptz' : 'timestamp') : typeof value === 'bigint' ? integer(value) : number(value);
+  const asIndex = (value: number | bigint): MetricValue => temporal ? timestamp(BigInt(value), temporalKind(indexColumn!.type) === 'timestamptz' ? 'timestamptz' : 'timestamp') : typeof value === 'bigint' ? integer(value) : number(value);
   const duration = (ns: number | bigint | null) => temporal ? scalar('duration', ns === null ? null : typeof ns === 'bigint' ? ns : BigInt(Math.trunc(ns))) : number(ns === null ? null : Number(ns));
-  const delta = (a: number | bigint, b: number | bigint) => typeof a === 'bigint' && typeof b === 'bigint' ? a - b : Number(a) - Number(b);
-  if (indexColumn) {
-    let low = index[0]!, high = index[0]!, step = 0;
-    for (let i = 0; i < index.length; i++) {
-      const value = index[i]!;
-      if (value < low) low = value;
-      if (value > high) high = value;
-      if (i) step += Math.abs(Number(delta(value, index[i - 1]!)));
-    }
-    emit('time_series_count', [], integer(selected.size));
-    emit('time_index_observation_count', [], integer(index.length));
-    emit('time_index_start', [], index.length ? asIndex(low) : number(null));
-    emit('time_index_end', [], index.length ? asIndex(high) : number(null));
-    emit('mean_time_index_step', [], duration(index.length > 1 ? step / (index.length - 1) : null));
+  if (indexColumn && Object.keys(metricIds.dictionary.table.timeIndex).some((metric) => wanted.has(metric))) {
+    timeIndexStatistics(order ? order.map((i) => index[i]) : index, selected.size, asIndex, duration, (metric, value) => emit(metric, [], value));
   }
-  const monotonic = [...wanted].some((metric) => metric.startsWith('is_strictly_') || metric.startsWith('is_non'));
-  const gapsWanted = [...wanted].some((metric) => metric.includes('gap'));
-  const periodsWanted = ['is_seasonal', 'seasonal_periods', 'is_stationary'].some((metric) => wanted.has(metric));
+  const monotonic = Object.keys(metricIds.dictionary.column.monotonicity).some((metric) => wanted.has(metric));
+  const gapsWanted = Object.keys(metricIds.dictionary.column.timeSeriesGaps).some((metric) => wanted.has(metric));
+  const stationarityWanted = Object.keys(metricIds.dictionary.column.timeSeriesStationarity).some((metric) => wanted.has(metric));
+  const periodsWanted = wanted.has(metricIds.IS_STATIONARY) ||
+    Object.keys(metricIds.dictionary.column.timeSeriesSeasonality).some((metric) => wanted.has(metric));
+  const acfWanted = wanted.has(metricIds.ACF);
+  const pacfWanted = wanted.has(metricIds.PACF);
+  const valueStatistics = periodsWanted || stationarityWanted || acfWanted || pacfWanted;
+  if (!monotonic && !gapsWanted && !valueStatistics) return;
+  const gapZero = temporal ? duration(0n) : integer(0);
   for (const column of usable) {
     const target = [column.name];
     const present: unknown[] = [], times: (number | bigint)[] = [];
-    column.values.forEach((value, i) => {
-      if (value == null || Number.isNaN(Number(value))) return;
+    for (let row = 0; row < column.values.length; row++) {
+      const i = order?.[row] ?? row;
+      const value = column.values[i];
+      if (value == null || Number.isNaN(Number(value))) continue;
       present.push(value);
       if (indexColumn && gapsWanted) times.push(index[i]!);
-    });
-    if (monotonic) {
-      let up = true, down = true, tied = false;
-      for (let i = 1; i < present.length; i++) {
-        const a = present[i - 1], b = present[i];
-        const order = typeof a === 'string' && typeof b === 'string' ? new Decimal(a).cmp(b) : Number(a) < Number(b) ? -1 : Number(a) > Number(b) ? 1 : 0;
-        up &&= order <= 0;
-        down &&= order >= 0;
-        tied ||= order === 0;
-      }
-      emit('is_nondecreasing', target, boolean(up));
-      emit('is_nonincreasing', target, boolean(down));
-      emit('is_strictly_increasing', target, boolean(up && !tied));
-      emit('is_strictly_decreasing', target, boolean(down && !tied));
     }
+    const add = (metric: string, value: MetricValue) => emit(metric, target, value);
+    if (monotonic) monotonicityStatistics(present, add);
     if (!indexColumn || !selected.has(column)) continue;
-    if (gapsWanted) {
-      const steps = times.slice(1).map((time, i) => delta(time, times[i]));
-      const positive = steps.filter((step) => step > 0);
-      const threshold = 2 * mean(positive.map(Number));
-      const gaps = steps.flatMap((step, i) => Number(step) > threshold ? [{ step, endpoints: list([asIndex(times[i]), asIndex(times[i + 1])]) }] : []);
-      const lengths = gaps.map(({ step }) => Number(step));
-      const average = lengths.length ? mean(lengths) : 0;
-      const variance = lengths.length > 1 ? lengths.reduce((sum, length) => sum + (length - average) ** 2, 0) / (lengths.length - 1) : 0;
-      let low = gaps[0]?.step ?? 0, high = low;
-      for (const { step } of gaps) {
-        if (step < low) low = step;
-        if (step > high) high = step;
-      }
-      emit('gap_count', target, integer(gaps.length));
-      emit('gap_endpoints', target, list(gaps.map(({ endpoints }) => endpoints)));
-      const zero = temporal ? duration(0n) : integer(0);
-      emit('min_gap', target, gaps.length ? duration(low) : zero);
-      emit('max_gap', target, gaps.length ? duration(high) : zero);
-      emit('mean_gap', target, gaps.length ? duration(average) : zero);
-      emit('stddev_gap_samp', target, gaps.length > 1 ? duration(Math.sqrt(variance)) : zero);
-    }
+    if (gapsWanted) gapStatistics(times, asIndex, duration, gapZero, add);
+    if (!valueStatistics) continue;
     const values = present.map(Number);
     const periods = periodsWanted ? seasonalPeriods(values) : [];
     if (periodsWanted) {
-      emit('is_seasonal', target, boolean(periods.length > 0));
-      emit('seasonal_periods', target, list(periods.map(number)));
+      emit(metricIds.IS_SEASONAL, target, boolean(periods.length > 0));
+      emit(metricIds.SEASONAL_PERIODS, target, list(periods.map(number)));
     }
-    if (wanted.has('adf_p_value') || wanted.has('is_stationary')) {
-      const probability = adfProbability(values, options);
-      emit('adf_p_value', target, number(probability));
-      emit('is_stationary', target, boolean(probability === null ? null : probability < (options.significance ?? 0.05) && !periods.length));
+    if (stationarityWanted) {
+      const probability = adfProbability(values);
+      emit(metricIds.ADF_P_VALUE, target, number(probability));
+      emit(metricIds.IS_STATIONARY, target, boolean(probability === null ? null : probability < significance && !periods.length));
     }
-    if (wanted.has('acf')) emit('acf', target, lagStatistics(values, options, false));
-    if (wanted.has('pacf')) emit('pacf', target, lagStatistics(values, options, true));
+    if (acfWanted || pacfWanted) {
+      const lags = Math.min(100, Math.max(0, Math.floor(values.length / 2) - 1));
+      const acf = values.length ? autocorrelations(values, lags) : [];
+      if (acfWanted) add(metricIds.ACF, lagStatistics(values, acf, false));
+      if (pacfWanted) add(metricIds.PACF, lagStatistics(values, acf, true));
+    }
   }
 }

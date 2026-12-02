@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { BASIC_METRICS, profile } from 'data_profiling';
-import { renderReport } from 'data_profiling/report';
+import { BASIC_METRICS, profile, renderReport } from 'data_profiling';
+import { fileSource, quoteLiteral, readRows, tableInfoSource } from 'data_profiling/duckdb';
 
 const output = resolve(process.argv[2] ?? 'artifacts/anomaly-experiment');
 await mkdir(output, { recursive: true });
@@ -69,10 +69,6 @@ for (const [name, data] of Object.entries({ clean, observed, manifest })) {
 
 const instance = await DuckDBInstance.create(':memory:', { threads: '1' });
 const connection = await instance.connect();
-const lit = (value) => `'${value.replaceAll("'", "''")}'`;
-const schema = async (table) => (await connection.runAndReadAll(
-  'SELECT name,type FROM pragma_table_info(?)', [table]
-)).getRowObjectsJson();
 const unpack = (value) => value.type === 'list' ? value.value.map(unpack)
   : value.type === 'object' ? Object.fromEntries(Object.entries(value.value).map(([key, item]) => [key, unpack(item)]))
   : value.value;
@@ -90,7 +86,7 @@ const extended = [
   'missing_count', 'missing_rate', 'missing_cell_rate', 'distinct_count', 'duplicate_count',
   'duplicate_group_count', 'min', 'max', 'mean', 'median', 'stddev_samp', 'skewness',
   'zero_count', 'zero_rate', 'negative_count', 'negative_rate', 'min_length', 'max_length',
-  'quantiles', 'numeric_histogram', 'invalid_date_count', 'invalid_date_rate',
+  { id: 'quantiles', quantiles: [0.5, 0.95, 0.99, 0.999] }, 'numeric_histogram', 'invalid_date_count', 'invalid_date_rate',
   'min_timestamp', 'max_timestamp',
 ];
 const sliceMetrics = [
@@ -106,21 +102,32 @@ try {
       settlement_date::VARCHAR AS settlement_date,
       units::INTEGER AS units, amount::DOUBLE AS amount, settled_amount::DOUBLE AS settled_amount,
       unit_price::DOUBLE AS unit_price, freight::DOUBLE AS freight
-    ) FROM read_json_auto(${lit(join(output, `${name}.json`))})`);
-    await connection.run(`COPY ${table} TO ${lit(join(output, `${name}.parquet`))} (FORMAT PARQUET)`);
-    await connection.run(`COPY ${table} TO ${lit(join(output, `${name}.csv`))} (FORMAT CSV, HEADER)`);
-    const columns = await schema(table);
+    ) FROM ${fileSource('json', join(output, `${name}.json`))}`);
+    await connection.run(`COPY ${table} TO ${quoteLiteral(join(output, `${name}.parquet`))} (FORMAT PARQUET)`);
+    await connection.run(`COPY ${table} TO ${quoteLiteral(join(output, `${name}.csv`))} (FORMAT CSV, HEADER)`);
+    const columns = await readRows(connection, `SELECT name, type FROM ${tableInfoSource(table)} ORDER BY cid`);
     if (name === 'clean') cleanSchema = columns;
     else assert.deepEqual(columns, cleanSchema);
-    basic[name] = await profile(connection, table, columns, { metrics: BASIC_METRICS });
-    results[table] = await profile(connection, table, columns, {
+    basic[name] = await profile({ connection, table, columns, metrics: BASIC_METRICS });
+    results[table] = await profile({
+      connection,
+      table,
+      columns,
       metrics: extended, types: { settlement_date: 'date' },
-      quantiles: [0.5, 0.95, 0.99, 0.999], bins: 20,
+      bins: 20,
     });
-    results[table].push(...await profile(connection, table, columns.filter((column) =>
-      ['status', 'channel', 'region', 'contact'].includes(column.name)), { metrics: ['value_counts'] }));
-    results[table].push(...await profile(connection, table, columns.filter((column) =>
-      ['amount', 'settled_amount'].includes(column.name)), { metrics: ['pearson_r'] }));
+    results[table].push(...await profile({
+      connection,
+      table,
+      columns: columns.filter((column) => ['status', 'channel', 'region', 'contact'].includes(column.name)),
+      metrics: ['value_counts'],
+    }));
+    results[table].push(...await profile({
+      connection,
+      table,
+      columns: columns.filter((column) => ['amount', 'settled_amount'].includes(column.name)),
+      metrics: ['pearson_r'],
+    }));
     await connection.run(`CREATE VIEW daily_channels_${name} AS WITH counts AS (
       SELECT event_time::DATE AS day, channel, count(*) AS records FROM ${table} GROUP BY 1,2
     ) SELECT calendar.day, channel.channel, coalesce(counts.records, 0)::INTEGER AS records
@@ -134,7 +141,11 @@ try {
       epoch(ingest_time)-epoch(event_time) AS lag_seconds FROM ${table}`);
     for (const prefix of ['daily_channels', 'partner_south_recent', 'store', 'ingest_lag']) {
       const view = `${prefix}_${name}`;
-      results[view] = await profile(connection, view, await schema(view), { metrics: sliceMetrics });
+      results[view] = await profile({
+        connection,
+        table: view,
+        metrics: sliceMetrics,
+      });
     }
   }
   const comparison = (metric, column, prefix = 'orders') => ({
@@ -173,7 +184,7 @@ try {
     count(*) FILTER (WHERE try_cast(settlement_date AS DATE) IS NULL) AS invalid_dates,
     count(*) FILTER (WHERE ingest_time < event_time) AS reversed_timestamps
     FROM orders_observed`;
-  const verification = (await connection.runAndReadAll(verificationSql)).getRowObjectsJson()[0];
+  const [verification] = await readRows(connection, verificationSql);
   assert.deepEqual(Object.fromEntries(Object.entries(verification).map(([key, value]) => [key, Number(value)])), {
     rows: 2400, order_ids: 2360, customer_nulls: 96, negative_amounts: 8, zero_amounts: 40,
     contact_nulls: 20, blank_contacts: 40, invalid_dates: 16, reversed_timestamps: 25,
