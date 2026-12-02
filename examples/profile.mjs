@@ -15,13 +15,12 @@ try {
     connection,
     'events',
     columns,
-    process.argv[2]
-      ? {
-          python: process.argv[2],
-          timeIndex: 'idx',
-          types: { measurement: 'timeseries', message: 'text', link: 'url' },
-        }
-      : { metrics: ['row_count', 'present_count', 'missing_rate', 'singleton_count', 'variance_samp', 'pearson_r'] }
+    {
+      timeIndex: 'idx',
+      types: { measurement: 'timeseries', message: 'text', link: 'url' },
+      metrics: ['row_count', 'present_count', 'missing_rate', 'singleton_count', 'variance_samp', 'pearson_r',
+        'word_counts', 'url_scheme_counts', 'acf'],
+    },
   );
   assert.deepEqual(results.find((row) => row.metric === 'row_count')?.value, { type: 'integer', value: '128' });
   console.log(JSON.stringify(results, null, 2));

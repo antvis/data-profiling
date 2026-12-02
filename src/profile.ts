@@ -1,12 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { identifier, kind, literal, tableSource, validateProfilingTarget, type ProfileColumn, type ProfilingConnection } from './duckdb.js';
 import { createProfilingPlan, type MetricConfig, type ProfilingOptions } from './plan.js';
 import { ALL_METRICS, metricFamilies, nativeMetricIds } from './metrics.js';
 import { nativeDistributions } from './distributions.js';
 import { duplicateGroupMetrics, duplicateGroupStatistics, pearsonCorrelations } from './native-statistics.js';
-import { runPythonWorker } from './python-worker.js';
 import { scalar, type MetricValue, type ProfileResult } from './types.js';
 
 export interface ProfileOptions extends Omit<ProfilingOptions, 'semantics'> {
@@ -18,7 +14,6 @@ export interface ProfileOptions extends Omit<ProfilingOptions, 'semantics'> {
   >;
   timeIndex?: string;
   orderBy?: readonly string[];
-  python?: string;
   fileRoot?: string;
   quantiles?: readonly number[];
   bins?: number;
@@ -82,7 +77,6 @@ function validateOptions(columns: readonly ProfileColumn[], options: ProfileOpti
     'types',
     'timeIndex',
     'orderBy',
-    'python',
     'fileRoot',
     'quantiles',
     'bins',
@@ -99,7 +93,7 @@ function validateOptions(columns: readonly ProfileColumn[], options: ProfileOpti
     if (!optionNames.includes(key)) throw new Error(`Unknown profiling option: ${key}`);
   for (const key of ['metrics', 'quantiles', 'stopWords', 'orderBy'] as const)
     if (options[key] !== undefined && !Array.isArray(options[key])) throw new Error(`Invalid ${key}`);
-  for (const key of ['timeIndex', 'python', 'fileRoot'] as const)
+  for (const key of ['timeIndex', 'fileRoot'] as const)
     if (options[key] !== undefined && (typeof options[key] !== 'string' || !options[key]))
       throw new Error(`Invalid ${key}`);
   const names = new Set(columns.map((column) => column.name));
@@ -156,7 +150,7 @@ function validateOptions(columns: readonly ProfileColumn[], options: ProfileOpti
     throw new Error('Invalid autolag');
 }
 
-/** Run DuckDB aggregates first and export only the inputs needed by Python algorithms. */
+/** Run DuckDB aggregates first, then compute the requested specialized metrics in Node.js. */
 export async function profile(
   connection: ProfilingConnection,
   tableName: string,
@@ -258,122 +252,13 @@ export async function profile(
   }
   const duplicates = duplicateGroupMetrics.filter((metric) => requested.has(metric));
   results.push(...await duplicateGroupStatistics(connection, tableName, columns, duplicates));
-  // Schedule only applicable grouped algorithms whose results DuckDB has not already supplied.
-  const tasks: { column: ProfileColumn; role: string; metrics: string[]; path?: string }[] = [];
-  for (const column of columns) {
-    const type = role(column, options);
-    const families = [
-      ...(type === 'numeric' || type === 'timeseries' ? ['numeric', 'distribution'] : []),
-      ...(['categorical', 'text', 'boolean', 'date'].includes(type) ? ['distribution'] : []),
-      ...(['categorical', 'text', 'url', 'path', 'file', 'image'].includes(type) ? ['text'] : []),
-      ...(['path', 'file', 'image'].includes(type) ? ['path'] : []),
-      ...(['file', 'image'].includes(type) ? ['file'] : []),
-      ...(['date', 'url', 'image'].includes(type) ? [type] : []),
-    ];
-    const metrics: string[] = [
-      ...new Set(families.flatMap((family) => [...metricFamilies[family as keyof typeof metricFamilies]])),
-    ].filter((metric) => requested.has(metric) && !distributions.completed.get(column.name)?.has(metric));
-    if (type === 'date' && !/^(DATE|TIMESTAMP)/i.test(column.type)) {
-      // A string assigned the date role needs parsing before temporal bounds can be computed.
-      metrics.push(
-        ...['min', 'max', 'min_timestamp', 'max_timestamp', 'time_span'].filter((metric) => requested.has(metric))
-      );
-    }
-    if (type !== 'unknown' && metrics.length) tasks.push({ column, role: type, metrics });
-  }
   if (requested.has('pearson_r')) {
     const numeric = columns.filter((column) => ['numeric', 'timeseries'].includes(role(column, options))).map(({ name }) => name);
     for (const correlation of await pearsonCorrelations(connection, tableName, numeric)) results.push(correlation);
   }
-  // The same eligibility rules govern whether a pairwise metric runs and which columns it exports.
-  const pairColumns = (metric: string) => columns.filter((column) => {
-    const type = role(column, options);
-    return metric === 'phi_k' ? type !== 'unknown'
-      : ['spearman_rho', 'kendall_tau'].includes(metric) ? ['numeric', 'timeseries'].includes(type)
-      : metric === 'cramers_v' ? ['categorical', 'boolean'].includes(type)
-      : ['numeric', 'timeseries', 'categorical', 'boolean'].includes(type);
-  });
-  const pair = metricFamilies.pair.filter((metric) =>
-    metric !== 'pearson_r' && requested.has(metric) && pairColumns(metric).length > 1
-  );
-  const memory = ['table_memory_bytes', 'mean_row_memory_bytes', 'column_memory_bytes'].filter((metric) =>
-    requested.has(metric) && columns.length > 0
-  );
-  const time = [
-    ...metricFamilies.timeseries,
-    'time_series_count',
-    'time_index_observation_count',
-    'time_index_start',
-    'time_index_end',
-    'mean_time_index_step',
-  ].filter((metric) => requested.has(metric));
-  const ordered = metricFamilies.ordered.filter((metric) => requested.has(metric));
-  const needsOrder =
-    (time.length && options.timeIndex) || (ordered.length && (options.orderBy?.length || options.timeIndex) &&
-      columns.some((column) => ['numeric', 'timeseries'].includes(role(column, options))));
-  if (!tasks.length && !pair.length && !memory.length && !needsOrder && !distributions.chiTests.length) return results;
-  const directory = await mkdtemp(join(tmpdir(), 'data-profiling-'));
-  try {
-    // Grouped algorithms use one row per distinct value. Text casts protect dates and wide integers in transit.
-    for (const [index, task] of tasks.entries()) {
-      task.path = join(directory, `group-${index}.parquet`);
-      const name = identifier(task.column.name);
-      const column = /^(U?HUGEINT|BIGNUM|DATE)$/i.test(task.column.type)
-        ? `${name}::VARCHAR`
-        : /^(FLOAT|DOUBLE|REAL)$/i.test(task.column.type)
-        ? `CASE WHEN isnan(${name}) THEN NULL ELSE ${name} END`
-        : name;
-      await connection.run(
-        `COPY (SELECT ${column} AS value, count(*) AS count FROM ${source} GROUP BY ${column}) TO ${literal(
-          task.path
-        )} (FORMAT PARQUET)`
-      );
-    }
-    let raw: string | undefined;
-    if (pair.length || memory.length || needsOrder) {
-      // Pairwise and ordered metrics share a projected export. Memory profiling needs every requested column.
-      raw = join(directory, 'columns.parquet');
-      const pairNames = new Set(pair.flatMap((metric) => pairColumns(metric).map((column) => column.name)));
-      const selected = memory.length
-        ? columns
-        : columns.filter(
-            (column) =>
-              pairNames.has(column.name) || (needsOrder && (column.name === options.timeIndex ||
-                ['numeric', 'timeseries'].includes(role(column, options))))
-          );
-      if (selected.length) {
-        const order = needsOrder ? (options.orderBy?.length ? options.orderBy : [options.timeIndex!]) : [];
-        await connection.run(
-          `COPY (SELECT ${selected
-            .map((column) =>
-              /^(U?HUGEINT|BIGNUM)$/i.test(column.type)
-                ? `${identifier(column.name)}::VARCHAR AS ${identifier(column.name)}`
-                : identifier(column.name)
-            )
-            .join(', ')} FROM ${source}${order.length ? ' ORDER BY ' + order.map(identifier).join(', ') : ''}) TO ${literal(
-            raw
-          )} (FORMAT PARQUET)`
-        );
-      } else raw = undefined;
-    }
-    results.push(
-      ...(await runPythonWorker(options.python ?? 'python3', {
-        table: tableName,
-        tasks,
-        raw,
-        columns,
-        roles: Object.fromEntries(columns.map((column) => [column.name, role(column, options)])),
-        pair,
-        chiTests: distributions.chiTests,
-        memory,
-        time: options.timeIndex ? time : [],
-        ordered: needsOrder ? ordered : [],
-        options,
-      }))
-    );
-    return results;
-  } finally {
-    // Parquet inputs belong to this request, even when the Python process remains alive.
-    await rm(directory, { recursive: true, force: true });
-  }
+  const { specializedProfile } = await import('./specialized/profile.js');
+  const scoped = columns.map((column) => ({ ...column, role: role(column, options) }));
+  for (const result of await specializedProfile(connection, tableName, scoped, new Set(requested.keys()), options,
+    distributions.completed, distributions.chiTests)) results.push(result);
+  return results;
 }

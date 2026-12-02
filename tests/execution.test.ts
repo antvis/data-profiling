@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, access } from 'node:fs/promises';
+import sharp from 'sharp';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   createProfilingPlan,
@@ -15,7 +15,6 @@ import {
 } from 'data_profiling';
 import { openFixture } from './fixture.js';
 
-const python = process.env.PROFILING_PYTHON;
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
 const number = (value: number): MetricValue => ({ type: 'number', value });
 const get = (rows: ProfileResult[], metric: string, column?: string) =>
@@ -25,14 +24,14 @@ const schema = async (connection: Awaited<ReturnType<typeof openFixture>>, table
     await connection.runAndReadAll('SELECT name,type FROM pragma_table_info(?)', [table])
   ).getRowObjectsJson() as ProfileColumn[];
 
-test('basic metrics profile only selected columns in one native query without Python', async (t) => {
+test('basic metrics profile only selected columns in one native query', async (t) => {
   const c = await openFixture(t);
   let reads = 0;
   const rows = await profile({
     run: async () => { throw new Error('Unexpected export'); },
     runAndReadAll: (sql) => { reads++; return c.runAndReadAll(sql); },
   }, 'sample', [{ name: 'amount', type: 'DOUBLE' }], {
-    metrics: BASIC_METRICS, python: '/does/not/exist',
+    metrics: BASIC_METRICS,
   });
   assert.equal(reads, 1);
   assert.ok(Object.isFrozen(BASIC_METRICS));
@@ -42,31 +41,33 @@ test('basic metrics profile only selected columns in one native query without Py
   assert.ok(rows.every((row) => (BASIC_METRICS as readonly string[]).includes(row.metric)));
 });
 
-test('inapplicable pair and ordered requests do not query, export or start Python', async () => {
+test('inapplicable pair and ordered requests do not query or export', async () => {
   const connection = {
     run: async () => { throw new Error('Unexpected export'); },
     runAndReadAll: async () => { throw new Error('Unexpected query'); },
   };
   for (const metric of ['spearman_rho', 'kendall_tau', 'cramers_v', 'auto_correlation', 'phi_k']) {
     assert.deepEqual(await profile(connection, 'sample', [{ name: 'n', type: 'INTEGER' }], {
-      metrics: [metric], python: '/does/not/exist',
+      metrics: [metric],
     }), []);
   }
   assert.deepEqual(await profile(connection, 'sample', [{ name: 's', type: 'VARCHAR' }], {
-    metrics: ['is_nondecreasing'], orderBy: ['s'], python: '/does/not/exist',
+    metrics: ['is_nondecreasing'], orderBy: ['s'],
   }), []);
 });
 
-test('rank correlations export only numeric columns', async (t) => {
+test('rank correlations read only numeric columns', async (t) => {
   const c = await openFixture(t);
   const columns = await schema(c, 'sample');
-  let exportSql = '';
-  await assert.rejects(profile({
-    runAndReadAll: (sql) => c.runAndReadAll(sql),
-    run: async (sql) => { exportSql = sql; throw new Error('Captured export'); },
-  }, 'sample', columns, { metrics: ['spearman_rho'] }), /Captured export/);
-  assert.match(exportSql, /SELECT "amount", "complete" FROM/);
-  assert.doesNotMatch(exportSql, /"channel"|"approved"|"empty"/);
+  const queries: string[] = [];
+  const results = await profile({
+    runAndReadAll: (sql) => { queries.push(sql); return c.runAndReadAll(sql); },
+    run: async () => { throw new Error('Unexpected export'); },
+  }, 'sample', columns, { metrics: ['spearman_rho'] });
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /"amount".*"complete"/);
+  assert.doesNotMatch(queries[0], /"channel"|"approved"|"empty"/);
+  assert.deepEqual(results[0].columns, ['amount', 'complete']);
 });
 
 test('frequency transports preserve exact values and reject lossy or malformed scalars', async () => {
@@ -105,7 +106,7 @@ test('native histogram counts reject lossy integer transports', async () => {
   }), /lossy integer/);
 });
 
-test('profiling streaming metrics and Pearson use native aggregates without Python or export', async (t) => {
+test('profiling streaming metrics and Pearson use native aggregates without reading raw rows', async (t) => {
   const c = await openFixture(t);
   await c.run('CREATE TABLE profile_native AS SELECT i AS idx, i::DOUBLE - 2 AS x, i * 2 AS y FROM range(5) t(i)');
   const rows = await profile(
@@ -118,7 +119,6 @@ test('profiling streaming metrics and Pearson use native aggregates without Pyth
     'profile_native',
     await schema(c, 'profile_native'),
     {
-      python: '/does/not/exist',
       metrics: [
         'observation_count',
         'present_count',
@@ -247,21 +247,13 @@ test('profiling table missingness and duplicate groups retain empty-table and gr
 
 test(
   'all profiling metric families execute with weighted text, file/image I/O, correlations and time series',
-  { skip: !python },
   async (t) => {
     const c = await openFixture(t);
     const directory = await mkdtemp(join(tmpdir(), 'profiling-test-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    execFileSync(python!, [
-      '-c',
-      `from pathlib import Path
-from PIL import Image
-import sys
-p=Path(sys.argv[1]);(p/'file.txt').write_text('hello world')
-im=Image.new('RGB',(6,4),(0,0,255));exif=Image.Exif();exif[271]='profiling test';im.save(p/'image.jpg',exif=exif)
-`,
-      directory,
-    ]);
+    await writeFile(join(directory, 'file.txt'), 'hello world');
+    await sharp({ create: { width: 6, height: 4, channels: 3, background: 'blue' } })
+      .withExif({ IFD0: { Make: 'profiling test' } }).jpeg().toFile(join(directory, 'image.jpg'));
     await c.run(
       `CREATE TABLE profile_all AS SELECT i AS idx, sin(i*.7)+i%3 AS ts, i::DOUBLE AS x, i*2.0 AS y,
     i%2=0 AS b, 'a'||(i%3) AS cat, 'b'||(i%2) AS cat2, 'Hello 中文 😀 world!' AS s,
@@ -270,7 +262,6 @@ im=Image.new('RGB',(6,4),(0,0,255));exif=Image.Exif();exif[271]='profiling test'
       [join(directory, 'file.txt'), join(directory, 'image.jpg')]
     );
     const rows = await profile(c, 'profile_all', await schema(c, 'profile_all'), {
-      python,
       timeIndex: 'idx',
       types: { ts: 'timeseries', s: 'text', url: 'url', path: 'path', file: 'file', image: 'image' },
       lags: 5,
@@ -302,14 +293,25 @@ im=Image.new('RGB',(6,4),(0,0,255));exif=Image.Exif();exif[271]='profiling test'
   }
 );
 
+test('ordered tests return defined partial autocorrelations and handle a degenerate unit-root regression', async (t) => {
+  const c = await openFixture(t);
+  await c.run('CREATE TABLE degenerate_series AS SELECT i AS idx, i::DOUBLE AS ramp, 1::DOUBLE AS flat FROM range(12) r(i)');
+  const results = await profile(c, 'degenerate_series', await schema(c, 'degenerate_series'), {
+    timeIndex: 'idx', types: { ramp: 'timeseries', flat: 'timeseries' }, metrics: ['adf_p_value', 'pacf'], lags: 3,
+  });
+  assert.deepEqual(get(results, 'adf_p_value', 'ramp'), { type: 'null', value: null });
+  const pacf = get(results, 'pacf', 'flat');
+  assert.equal(pacf?.type, 'list');
+  if (pacf?.type === 'list') assert.deepEqual(pacf.value.map((lag) => lag.type === 'object' && lag.value.coefficient),
+    [number(1), number(0), number(0), number(0)]);
+});
+
 test(
   'profiling optional stages handle empty inputs, invalid dates and missing files explicitly',
-  { skip: !python },
   async (t) => {
     const c = await openFixture(t);
     await c.run(`CREATE TABLE profile_dates AS SELECT * FROM (VALUES ('2026-01-01'),('bad'),('bad'),(NULL)) t(d)`);
     const rows = await profile(c, 'profile_dates', await schema(c, 'profile_dates'), {
-      python,
       types: { d: 'date' },
       metrics: ['invalid_date_distinct_count', 'invalid_date_count', 'invalid_date_rate', 'datetime_histogram'],
     });
@@ -318,7 +320,6 @@ test(
     assert.deepEqual(get(rows, 'invalid_date_rate', 'd'), number(0.5));
     await c.run('DELETE FROM profile_dates');
     const empty = await profile(c, 'profile_dates', await schema(c, 'profile_dates'), {
-      python,
       types: { d: 'date' },
       metrics: ['invalid_date_count', 'value_counts', 'datetime_histogram'],
     });
@@ -327,11 +328,10 @@ test(
     await c.run(`INSERT INTO profile_dates VALUES ('/does/not/exist')`);
     await assert.rejects(
       profile(c, 'profile_dates', await schema(c, 'profile_dates'), {
-        python,
         types: { d: 'file' },
         metrics: ['file_size_bytes'],
       }),
-      /FileNotFoundError/
+      /ENOENT/
     );
   }
 );
@@ -340,7 +340,6 @@ test('profiling classifies complex types and prototype-like column names from th
   const c = await openFixture(t);
   await c.run(`CREATE TABLE profile_names AS SELECT [1] AS "constructor", 2 AS "__proto__", 'x' AS s`);
   const rows = await profile(c, 'profile_names', await schema(c, 'profile_names'), {
-    python: '/does/not/exist',
     types: { s: 'text' },
     metrics: ['profiling_type', 'present_count', 'singleton_count', 'pearson_r'],
   });
@@ -377,7 +376,6 @@ test('native profiling quantiles and histograms preserve NumPy boundary conventi
   };
   const rows = await profile(connection, 'profile_bins', columns, {
     metrics: ['quantiles', 'numeric_histogram', 'chi_squared_statistic'],
-    python: '/does/not/exist',
     bins: 3,
     quantiles: [0, 0.5, 1],
   });
@@ -430,7 +428,7 @@ test('native histograms merge rounded bin boundaries for large integers without 
   });
 });
 
-test('profiling validates requests before I/O and cleans exports when a worker fails', async (t) => {
+test('profiling validates requests before I/O and propagates query failures', async (t) => {
   const c = await openFixture(t);
   const columns = await schema(c, 'sample');
   for (const options of [
@@ -446,24 +444,13 @@ test('profiling validates requests before I/O and cleans exports when a worker f
   ]) {
     await assert.rejects(profile(c, 'sample', columns, options as never));
   }
-  const paths: string[] = [];
-  const connection = {
-    runAndReadAll: (sql: string) => c.runAndReadAll(sql),
-    run: (sql: string) => {
-      const path = / TO '([^']+)'/.exec(sql)?.[1];
-      if (path) paths.push(path);
-      return c.run(sql);
-    },
-  };
-  await assert.rejects(
-    profile(connection, 'sample', columns, { metrics: ['word_counts'], python: '/does/not/exist' }),
-    /ENOENT/
-  );
-  assert.ok(paths.length);
-  for (const path of paths) await assert.rejects(access(dirname(path)));
+  await assert.rejects(profile({
+    runAndReadAll: async () => { throw new Error('Grouped query failed'); },
+    run: async () => { throw new Error('Unexpected export'); },
+  }, 'sample', columns, { metrics: ['word_counts'] }), /Grouped query failed/);
 });
 
-test('native profiling frequencies preserve integer precision, ties and empty values without Python', async (t) => {
+test('native profiling frequencies preserve integer precision, ties and empty values', async (t) => {
   const c = await openFixture(t);
   await c.run(`CREATE TABLE profile_frequency AS SELECT * FROM (VALUES
     ('9007199254740993'::BIGINT, true, 'a'), ('9007199254740993', false, 'a'),
@@ -479,7 +466,6 @@ test('native profiling frequencies preserve integer precision, ties and empty va
   ];
   const rows = await profile(c, 'profile_frequency', await schema(c, 'profile_frequency'), {
     metrics,
-    python: '/does/not/exist',
   });
   assert.deepEqual(get(rows, 'boolean_mode', 'b'), { type: 'boolean', value: false });
   assert.deepEqual(get(rows, 'boolean_mode_count', 'b'), integer('2'));
@@ -494,7 +480,6 @@ test('native profiling frequencies preserve integer precision, ties and empty va
   await c.run('DELETE FROM profile_frequency');
   const empty = await profile(c, 'profile_frequency', await schema(c, 'profile_frequency'), {
     metrics,
-    python: '/does/not/exist',
   });
   assert.deepEqual(get(empty, 'boolean_mode', 'b'), { type: 'null', value: null });
   assert.deepEqual(get(empty, 'boolean_mode_count', 'b'), integer('0'));
@@ -502,25 +487,28 @@ test('native profiling frequencies preserve integer precision, ties and empty va
 });
 
 test(
-  'profiling grouped quantiles preserve large integers and decimals and workers observe changes',
-  { skip: !python },
+  'profiling grouped quantiles preserve large integers and decimals and file reads see changes',
   async (t) => {
     const c = await openFixture(t);
     await c.run(`CREATE TABLE profile_precise AS SELECT
     '1267650600228229401496703205376'::HUGEINT + i AS h,
     '12345678901234567890.123456780'::DECIMAL(38,9)+i*.000000001 AS d FROM range(5)t(i)`);
     const rows = await profile(c, 'profile_precise', await schema(c, 'profile_precise'), {
-      python,
       metrics: ['quantiles'],
-      quantiles: [0.5],
+      quantiles: [0.125, 0.5],
     });
     const h = get(rows, 'quantiles', 'h'),
       d = get(rows, 'quantiles', 'd');
     assert.equal(h?.type, 'object');
     assert.equal(d?.type, 'object');
-    if (h?.type === 'object') assert.deepEqual(h.value['0.5'], integer('1267650600228229401496703205378'));
-    if (d?.type === 'object')
+    if (h?.type === 'object') {
+      assert.deepEqual(h.value['0.5'], integer('1267650600228229401496703205378'));
+      assert.deepEqual(h.value['0.125'], { type: 'decimal', value: '1267650600228229401496703205376.5' });
+    }
+    if (d?.type === 'object') {
       assert.deepEqual(d.value['0.5'], { type: 'decimal', value: '12345678901234567890.1234567820' });
+      assert.deepEqual(d.value['0.125'], { type: 'decimal', value: '12345678901234567890.1234567805' });
+    }
     const directory = await mkdtemp(join(tmpdir(), 'profiling-file-cache-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const path = join(directory, 'file');
@@ -530,7 +518,7 @@ test(
     await c.run('INSERT INTO profile_changed VALUES (?)', [path]);
     const columns = await schema(c, 'profile_changed');
     const read = () =>
-      profile(c, 'profile_changed', columns, { python, metrics: ['file_size_bytes'], types: { p: 'file' } });
+      profile(c, 'profile_changed', columns, { metrics: ['file_size_bytes'], types: { p: 'file' } });
     const first = get(await read(), 'file_size_bytes', 'p');
     await writeFile(path, 'longer');
     const second = get(await read(), 'file_size_bytes', 'p');
@@ -542,14 +530,12 @@ test(
 
 test(
   'profiling ordered stages detect gaps, parse date bounds and recover after a failed request',
-  { skip: !python },
   async (t) => {
     const c = await openFixture(t);
     await c.run(
       `CREATE TABLE profile_gaps AS SELECT * FROM (VALUES (0,1.0),(1,2.0),(2,NULL),(50,3.0),(51,4.0),(52,5.0))t(idx,n)`
     );
     const rows = await profile(c, 'profile_gaps', await schema(c, 'profile_gaps'), {
-      python,
       timeIndex: 'idx',
       types: { n: 'timeseries' },
       metrics: ['gap_count', 'gap_endpoints', 'min_gap', 'is_strictly_increasing'],
@@ -564,11 +550,10 @@ test(
     await c.run(`CREATE TABLE profile_bounds AS SELECT * FROM (VALUES ('2026-01-01'),('2026-01-03'),('bad'))t(d)`);
     const columns = await schema(c, 'profile_bounds');
     await assert.rejects(
-      profile(c, 'profile_bounds', columns, { python, types: { d: 'file' }, metrics: ['file_size_bytes'] }),
-      /FileNotFoundError/
+      profile(c, 'profile_bounds', columns, { types: { d: 'file' }, metrics: ['file_size_bytes'] }),
+      /ENOENT/
     );
     const parsed = await profile(c, 'profile_bounds', columns, {
-      python,
       types: { d: 'date' },
       metrics: ['min_timestamp', 'max_timestamp', 'time_span'],
     });

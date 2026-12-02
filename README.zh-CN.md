@@ -25,20 +25,14 @@ const results = await profile(connection, 'orders', columns, {
 
 复用调用方连接；已有 schema 时直接传入。`metrics` 决定所需统计，省略时使用完整的 `ALL_METRICS` 目录，`[]` 返回空结果。重复 ID 以最后一项配置为准。列列表可以是子集；类型来自 schema 或显式角色。
 
-`BASIC_METRICS` 对应 AVA 默认的七个指标 ID：`row_count`、`null_count`、`distinct_count`、`top_values`、`min`、`max`、`mean`。它们使用原生 SQL，不启动 Python、不导出原始数据。精确去重和高频值仍需要随数据基数增长的状态，可进一步缩减指标。现有两个入口的默认行为不变。详见 [AVA 接入说明](./docs/ava.md)和[消费端示例](./examples/ava.mjs)。
+`BASIC_METRICS` 对应 AVA 默认的七个指标 ID：`row_count`、`null_count`、`distinct_count`、`top_values`、`min`、`max`、`mean`。它们使用原生 SQL，只读取聚合结果。精确去重和高频值仍需要随数据基数增长的状态，可进一步缩减指标。现有两个入口的默认行为不变。详见 [AVA 接入说明](./docs/ava.md)和[消费端示例](./examples/ava.mjs)。
 
-计数、边界、求和、方差、长度、频数、普通数值分位与直方图等直接在 DuckDB 内执行。字符分析、高精度分位、部分检验、文件和时序等专项算法使用可选 Python 环境：
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r python-requirements.txt
-```
+DuckDB 执行计数、边界、求和、方差、长度、频数、普通数值分位和直方图。Unicode、高精度分位数、文件、图像和时序等专项统计在 Node.js 中执行。
 
 按字段角色启用专项计算：
 
 ```ts
 const results = await profile(connection, 'events', eventColumns, {
-  python: '.venv/bin/python',
   types: { message: 'text', link: 'url', attachment: 'file',
     picture: 'image', measurement: 'timeseries' },
   timeIndex: 'observed_at',
@@ -121,7 +115,7 @@ const html = renderReport(results, {
 
 原生聚合由调用方连接控制并行度和内存。精确去重、完整频数和中位数需要相应状态；通过 `metrics` 选择所需指标，可控制计算与输出成本。
 
-专项算法只导出分组后的值或必需的原始列，通过临时 Parquet 交换。列对指标不足两个适用字段时不启动 Python；秩相关只导出数值列。同一路径在单次请求中复用读取结果。Python worker 复用已加载算法，空闲 30 秒后退出；每次请求重新计算统计和文件元数据。成功和失败都会清理临时文件。需要各阶段共享一致快照时，使用调用方事务。
+专项统计通过调用方连接读取分组频数或所需列。秩相关只读取数值列。同一次请求可复用文件元数据和图像读取结果。需要各阶段共享一致快照时，使用调用方事务。
 
 ## 开发
 
@@ -141,12 +135,11 @@ npm run build:site
 
 ### 本机全量统计
 
-安装仓库依赖后，在仓库目录配置 Python 并启动本机引擎。
+安装依赖后，从仓库目录启动 Node.js 本机引擎。
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r python-requirements.txt
-PROFILING_PYTHON=.venv/bin/python npm run full:site
+npm install
+npm run full:site
 ```
 
 打开 [本机体验页](http://127.0.0.1:5174/)，或在官网允许浏览器连接本机引擎。选择「全量统计（本机）」，设置需要的列角色、时间索引和排序列，再点击「重新生成」。引擎调用 `profile()` 的完整指标目录，报告显示适用于当前数据的指标及其数量。数据留在设备上，本机引擎只监听回环地址。
@@ -165,10 +158,8 @@ npm test
 node examples/node.js
 node examples/profile.mjs
 node examples/ava.mjs
-PROFILING_PYTHON=.venv/bin/python npm test
-node examples/profile.mjs .venv/bin/python
 npm run bench -- 200000
-PROFILING_PYTHON=.venv/bin/python npm run bench:algorithms -- 200000
+npm run bench:algorithms -- 200000
 npm pack
 ```
 

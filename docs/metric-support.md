@@ -165,8 +165,8 @@ Table results have an empty `columns` array. The two memory metrics require at l
 | `duplicate_group_count` | ✅ | Groups of two or more rows with the same values across the selected columns.<br>按所选列分组后，包含至少两行的组数。 |
 | `duplicate_group_rate` | ✅ | Duplicate groups divided by the total row count.<br>重复组数除以总行数。 |
 | `duplicate_group_row_count` | ✅ | Row counts for individual duplicate groups, largest first.<br>各重复组的行数，按行数降序排列。 |
-| `table_memory_bytes` | ✅ | Pandas memory usage of the selected columns, including the index.<br>所选列在 Pandas 中占用的总字节数，含索引。 |
-| `mean_row_memory_bytes` | ✅ | Pandas memory usage divided by the row count. An empty table gives zero.<br>Pandas 内存字节数除以总行数。空表返回 0。 |
+| `table_memory_bytes` | ✅ | Estimated bytes for the selected columns, including index overhead.<br>所选列的估计字节数，含索引开销。 |
+| `mean_row_memory_bytes` | ✅ | Estimated table bytes divided by row count. An empty table gives zero.<br>表的估计字节数除以总行数。空表返回 0。 |
 | `time_series_count` | ✅ | With `timeIndex`, the number of series selected for time-series analysis.<br>指定 `timeIndex` 后，参与时序分析的列数。 |
 | `time_index_observation_count` | ✅ | Number of observations in `timeIndex`.<br>`timeIndex` 的观测数。 |
 | `time_index_start` | ✅ | Minimum value of `timeIndex`.<br>`timeIndex` 的最小值。 |

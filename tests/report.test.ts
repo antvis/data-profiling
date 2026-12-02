@@ -18,7 +18,6 @@ test('report subpath renders actual native results without changing or recomputi
   const connection = await openFixture(t);
   const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('sample')")).getRowObjectsJson() as ProfileColumn[];
   const results = await profile(connection, 'sample', columns, {
-    python: '/does/not/exist',
     metrics: ['row_count', 'column_count', 'profiling_type', 'missing_count', 'missing_rate',
       'missing_cell_rate', 'distinct_count', 'mean', 'min', 'max', 'numeric_histogram', 'value_counts', 'pearson_r'],
   });

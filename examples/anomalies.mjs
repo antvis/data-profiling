@@ -6,7 +6,6 @@ import { BASIC_METRICS, profile } from 'data_profiling';
 import { renderReport } from 'data_profiling/report';
 
 const output = resolve(process.argv[2] ?? 'artifacts/anomaly-experiment');
-const python = process.env.PROFILING_PYTHON ?? 'python3';
 await mkdir(output, { recursive: true });
 let seed = 20261121;
 const random = () => ((seed = (1664525 * seed + 1013904223) >>> 0) / 2 ** 32);
@@ -115,7 +114,7 @@ try {
     else assert.deepEqual(columns, cleanSchema);
     basic[name] = await profile(connection, table, columns, { metrics: BASIC_METRICS });
     results[table] = await profile(connection, table, columns, {
-      metrics: extended, types: { settlement_date: 'date' }, python,
+      metrics: extended, types: { settlement_date: 'date' },
       quantiles: [0.5, 0.95, 0.99, 0.999], bins: 20,
     });
     results[table].push(...await profile(connection, table, columns.filter((column) =>
