@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { createProfilingPlan } from '../dist/index.js';
+import { readRows, readTableColumns } from 'data_profiling/duckdb';
+import { createProfilingPlan } from '../dist/plan.js';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 0, 'row count must be a positive safe integer');
@@ -31,9 +32,7 @@ for (const [name, projection, firstColumn] of [
   const connection = await instance.connect();
   try {
     await connection.run(`CREATE TABLE input AS SELECT ${projection} FROM range(${rows}) t(i)`);
-    const columns = (
-      await connection.runAndReadAll("SELECT name, type FROM pragma_table_info('input')")
-    ).getRowObjectsJson();
+    const columns = await readTableColumns(connection, 'input');
     for (const [mode, metrics] of [
       ['default', defaults],
       ['all', undefined],
@@ -49,7 +48,9 @@ for (const [name, projection, firstColumn] of [
       try {
         const run = async (prepared) =>
           plan.decode(
-            (await (prepared ? statement.runAndReadAll() : connection.runAndReadAll(plan.sql))).getRowObjectsJson()[0]
+            prepared
+              ? (await statement.runAndReadAll()).getRowObjectsJson()[0]
+              : (await readRows(connection, plan.sql))[0]
           );
         const expected = await run(false);
         const count = expected.find((value) => value.metric === 'row_count');
@@ -92,7 +93,7 @@ try {
   const plan = createProfilingPlan('large_input', [{ name: 'n', type: 'BIGINT' }], { metrics: ['sum'] });
   assert.doesNotMatch(plan.sql, /list\(|list_aggregate|data_profiling_/i);
   const started = performance.now();
-  assert.deepEqual(plan.decode((await connection.runAndReadAll(plan.sql)).getRowObjectsJson()[0])[0].value, {
+  assert.deepEqual(plan.decode((await readRows(connection, plan.sql))[0])[0].value, {
     type: 'integer',
     value: '12499997500000',
   });

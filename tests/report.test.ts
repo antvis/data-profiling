@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ALL_METRICS, collectReportData, profile, type MetricValue, type ProfileColumn, type ProfileResult } from 'data_profiling';
-import { renderReport, type ReportOptions } from 'data_profiling/report';
+import { ALL_METRICS, profile, readTableColumns, type MetricValue, type ProfileResult } from 'data_profiling';
+import { collectReportData, renderReport, type ReportOptions } from 'data_profiling/report';
 import { openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
@@ -16,8 +16,11 @@ const row = (metric: string, value: MetricValue, columns: string[] = [], table_n
 
 test('report subpath renders actual native results without changing or recomputing them', async (t) => {
   const connection = await openFixture(t);
-  const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('sample')")).getRowObjectsJson() as ProfileColumn[];
-  const results = await profile(connection, 'sample', columns, {
+  const columns = await readTableColumns(connection, 'sample');
+  const results = await profile({
+    connection,
+    table: 'sample',
+    columns,
     metrics: ['row_count', 'column_count', 'profiling_type', 'missing_count', 'missing_rate',
       'missing_cell_rate', 'distinct_count', 'mean', 'min', 'max', 'numeric_histogram', 'value_counts', 'pearson_r'],
   });
@@ -204,7 +207,7 @@ test('row context drives the report, preserving exact cells and full-table missi
     (DATE '2026-11-02', 1, 9007199254740993.25, repeat('a', 250)),
     (DATE '2026-11-10', 3, 9007199254740995.50, 'tail')
   ) t("day", "c0", "value", "note")`);
-  const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('orders')")).getRowObjectsJson() as ProfileColumn[];
+  const columns = await readTableColumns(connection, 'orders');
   const data = await collectReportData(connection, 'orders', columns, { timeIndex: 'day', orderBy: ['day'] });
   assert.equal(data.rowCount, 4);
   assert.deepEqual(data.duplicates, [{ count: '2', values: ['2026-11-01', null, null, escaped] }]);
@@ -244,7 +247,7 @@ test('large tables bound plot previews while missingness correlations include un
   await connection.run(`CREATE TABLE wide_range AS SELECT
     i p, CASE WHEN i=2 THEN NULL ELSE i END a, CASE WHEN i=2 THEN NULL ELSE -i END b
     FROM range(1, 481) t(i)`);
-  const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('wide_range')")).getRowObjectsJson() as ProfileColumn[];
+  const columns = await readTableColumns(connection, 'wide_range');
   const data = await collectReportData(connection, 'wide_range', columns, { orderBy: ['p'] });
   assert.equal(data.head.length, 10);
   assert.equal(data.tail.at(-1)?.position, 480);

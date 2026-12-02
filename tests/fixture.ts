@@ -1,6 +1,5 @@
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import type { TestContext } from 'node:test';
-import { createProfilingPlan, type ProfileColumn, type ProfilingOptions, type ProfileResult } from 'data_profiling';
 
 export const columns = {
   amount: 'DOUBLE',
@@ -34,17 +33,4 @@ export async function openFixture(t: TestContext): Promise<DuckDBConnection> {
     await connection.run(`INSERT INTO sample VALUES (${placeholders})`, row);
   }
   return connection;
-}
-
-export async function profile(
-  connection: DuckDBConnection,
-  table: string,
-  options: ProfilingOptions = {}
-): Promise<ProfileResult[]> {
-  const columns = (
-    await connection.runAndReadAll('SELECT name, type FROM pragma_table_info(?)', [table])
-  ).getRowObjectsJson() as ProfileColumn[];
-  const plan = createProfilingPlan(table, columns, options);
-  if (!plan.metrics.length) return [];
-  return plan.decode((await connection.runAndReadAll(plan.sql)).getRowObjectsJson()[0]);
 }

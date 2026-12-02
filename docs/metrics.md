@@ -329,9 +329,13 @@
 
 ## 调用与配置
 
-`profile()` 默认使用完整的 `ALL_METRICS`，返回适用于当前数据和配置的结果。`metrics` 可接收 ID 子集，空数组表示不计算，重复 ID 以最后一项为准。`createProfilingPlan()` 生成单条原生 SQL，默认选择 15 项。AVA 可显式选用只读 `BASIC_METRICS`，包含 `row_count`、`null_count`、`distinct_count`、`top_values`、`min`、`max`、`mean`。[AVA 接入说明](./ava.md)
+`profile()` 接收调用方提供的 DuckDB `connection`。必填参数 `table` 是一张表或视图的名称字符串，由 DuckDB 解析。例如 `'orders'`、`'sales.orders'` 或完整名称 `'archive.sales.orders'`。以后需要批量画像或跨表统计时，通过独立入口扩展。
 
-原生计划默认 `semantics: 'finite'`，缺失只计 SQL `NULL`，位置和离散等数值聚合只用有限值。特殊值计数仍可检测无穷值。`semantics: 'extended'` 使用与 `profile()` 相同的基础统计语义，将浮点 `NaN` 计为缺失，并按指标保留无穷值。`decodeWithDiagnostics(row)` 同时返回 `results` 和 `skipped`，跳过原因可为 `unsupported_type` 或 `cardinality_limit`，诊断复用同一次查询的结果。
+`columns` 可以传入 `{ name, type }` 列表来选择参与画像的列，省略时从 DuckDB 读取列定义。`types`、`orderBy` 和 `timeIndex` 引用参与画像的列。整表 `row_count` 统计目标表或视图的全部行。
+
+`profile()` 默认使用完整的 `ALL_METRICS`，返回适用于当前数据和配置的结果。`metrics` 可接收 ID 子集，空数组表示不计算，重复 ID 以最后一项为准。AVA 可显式选用只读的 `BASIC_METRICS`，其中包含 `row_count`、`null_count`、`distinct_count`、`top_values`、`min`、`max` 和 `mean`。[AVA 接入说明](./ava.md)
+
+对于合并到同一条 DuckDB 查询的指标，`nativeSemantics: 'finite'` 让缺失只计 SQL `NULL`，位置和离散等数值摘要使用有限值。特殊值计数仍可检测无穷值。默认使用 `'extended'`，将浮点 `NaN` 计为缺失，并按指标保留无穷值。`onSkip` 报告这条查询的指标跳过原因，包括 `unsupported_type` 和 `cardinality_limit`。
 
 | 配置 | 默认值与统计影响 |
 | --- | --- |

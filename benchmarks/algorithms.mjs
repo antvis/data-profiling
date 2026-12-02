@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { profile } from '../dist/index.js';
+import { profile, readTableColumns } from 'data_profiling';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 3);
@@ -12,9 +12,7 @@ try {
   await connection.run(
     `CREATE TABLE input AS SELECT i AS idx, sin(i*.7)+i%3 AS value, 'Hello 中文 word_' || (i%7)::VARCHAR AS text FROM range(${rows})t(i)`
   );
-  const columns = (
-    await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")
-  ).getRowObjectsJson();
+  const columns = await readTableColumns(connection, 'input');
   const report = { rows, threads: 1, memory_limit: '512MB', cases: [] };
   const cases = [
     [
@@ -57,7 +55,7 @@ try {
   for (const [name, options] of cases) {
     const run = async () => {
       const start = performance.now();
-      const results = await profile(connection, 'input', columns, options);
+      const results = await profile({ connection, table: 'input', columns, ...options });
       const ms = performance.now() - start;
       assert.deepEqual(results.find((row) => row.metric === 'row_count')?.value, {
         type: 'integer',

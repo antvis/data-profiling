@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { fileFormat, plainValue, profileDataset, MAX_FILE_BYTES } from '../site/browser/profiling.js';
-import { openFixture } from './fixture.js';
-import { profile, type ProfileColumn } from 'data_profiling';
+import { test, type TestContext } from 'node:test';
+import { DuckDBInstance } from '@duckdb/node-api';
+import { fileFormat, profileDataset, MAX_FILE_BYTES } from '../browser/profiling.js';
+import { adaptWasmConnection } from '../browser/duckdb-wasm.js';
+import { profile, readTableColumns } from 'data_profiling';
+import { readRows } from 'data_profiling/duckdb';
 
-test('browser profiling reuses native plans and changes output with report configuration', async (t) => {
+async function openFixture(t: TestContext) {
+  const instance = await DuckDBInstance.create(':memory:', { threads: '1' });
+  const connection = await instance.connect();
+  t.after(() => {
+    connection.closeSync();
+    instance.closeSync();
+  });
+  return connection;
+}
+
+test('the browser uses the shared profile with its selected metrics', async (t) => {
   const connection = await openFixture(t);
-  const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('sample')")).getRowObjectsJson() as ProfileColumn[];
+  await connection.run('CREATE TABLE sample AS SELECT i::DOUBLE AS amount, i AS complete FROM range(5) AS sample(i)');
+  const columns = await readTableColumns(connection, 'sample');
   const basic = await profileDataset(connection, 'sample', columns, { mode: 'overview', bins: 10, correlations: false });
   const detailed = await profileDataset(connection, 'sample', columns, { mode: 'detailed', bins: 20, correlations: true });
   assert.equal(basic.find((row) => row.metric === 'row_count')?.value.value, '5');
@@ -26,7 +39,7 @@ test('browser and Node share duplicate and Pearson results within the browser co
     FROM (VALUES (1.0::DOUBLE, 2.0::DOUBLE), (2.0, 4.0), (3.0, 'Infinity'::DOUBLE), ('NaN'::DOUBLE, 10.0), (NULL, 10.0)) t(x, y)`);
   const columns = ['x', 'y', ...extraColumns].map((name) => ({ name, type: 'DOUBLE' }));
   const metrics = ['duplicate_group_count', 'pearson_r'];
-  const native = await profile(connection, 'metric_parity', columns, { metrics });
+  const native = await profile({ connection, table: 'metric_parity', columns, metrics });
   const browser = (await profileDataset(connection, 'metric_parity', columns, { mode: 'overview', bins: 10, correlations: true }))
     .filter((row) => metrics.includes(row.metric));
 
@@ -45,10 +58,16 @@ test('browser transport retains exact integers and decimals and handles prototyp
     { name: 'toJSON', type: 'DECIMAL(30,9)' }], { mode: 'overview', bins: 10, correlations: false });
   assert.equal(rows.find((row) => row.metric === 'min' && row.columns[0] === '__proto__')?.value.value, '9007199254740993');
   assert.equal(rows.find((row) => row.metric === 'min' && row.columns[0] === 'toJSON')?.value.value, '1234567890.123456789');
-  assert.deepEqual(plainValue({ toJSON: () => ({ list: { toArray: () => [{ value: 9007199254740993n, count: 2n }] }, n: NaN }) }),
-    { list: [{ value: '9007199254740993', count: '2' }], n: NaN });
-  assert.deepEqual(plainValue({ toArray: () => ['金额', 'DOUBLE'], toJSON: () => ({ name: '金额', type: 'DOUBLE' }) }),
-    { name: '金额', type: 'DOUBLE' });
+  const wasm = adaptWasmConnection({
+    query: async () => ({ toArray: () => [
+      { toJSON: () => ({ list: { toArray: () => [{ value: 9007199254740993n, count: 2n }] }, n: NaN }) },
+      { toArray: () => ['金额', 'DOUBLE'], toJSON: () => ({ name: '金额', type: 'DOUBLE' }) },
+    ] }),
+  });
+  assert.deepEqual(await readRows(wasm, 'SELECT 1'), [
+    { list: [{ value: '9007199254740993', count: '2' }], n: NaN },
+    { name: '金额', type: 'DOUBLE' },
+  ]);
 });
 
 test('upload validation rejects unsupported, empty and oversized files before reading them', () => {

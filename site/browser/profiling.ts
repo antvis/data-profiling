@@ -1,11 +1,16 @@
-import { identifier, kind, type ProfileColumn, type ProfilingConnection } from '../../src/duckdb.js';
-import { createProfilingPlan, type MetricConfig } from '../../src/plan.js';
-import { additionalMetricIds } from '../../src/metrics.js';
-import { nativeDistributions } from '../../src/distributions.js';
-import { duplicateGroupStatistics, pearsonCorrelations } from '../../src/native-statistics.js';
-import type { ProfileOptions } from '../../src/profile.js';
-import type { ReportTableData } from '../../src/report/data.js';
-import type { ProfileResult } from '../../src/types.js';
+import {
+  fileFormatFromName,
+  type DuckDBColumn,
+  type DuckDBConnection,
+  type DuckDBFileFormat,
+} from 'data_profiling/duckdb';
+import {
+  profile,
+  type MetricConfig,
+  type ProfileOptions,
+  type ProfileResult,
+} from 'data_profiling';
+import type { ReportTableData } from 'data_profiling/report';
 
 export interface PlaygroundOptions {
   mode: 'overview' | 'detailed';
@@ -34,7 +39,7 @@ export async function profileFullDataset(file: File | undefined, options: FullPr
   try {
     response = await fetch('http://127.0.0.1:5174/api/full-profile', request);
   } catch {
-    throw new Error('无法连接本机引擎。请运行 npm run full:site，允许浏览器访问本机，或打开本机体验页。');
+    throw new Error('无法连接本机引擎。请在 site 目录运行 npm run full，再允许浏览器访问本机，或打开本机体验页。');
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || !Array.isArray(data?.results)) {
@@ -45,33 +50,24 @@ export async function profileFullDataset(file: File | undefined, options: FullPr
 
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
-export function fileFormat(file: { name: string; size: number }): 'csv' | 'json' | 'parquet' {
+export function fileFormat(file: { name: string; size: number }): DuckDBFileFormat {
   if (!file.size) throw new Error('文件为空，请选择包含数据的文件。');
   if (file.size > MAX_FILE_BYTES) throw new Error('文件超过 20 MB，请选择更小的文件。');
-  const extension = file.name.split('.').at(-1)?.toLowerCase();
-  if (extension !== 'csv' && extension !== 'json' && extension !== 'parquet') {
+  const format = fileFormatFromName(file.name);
+  if (!format) {
     throw new Error('支持 CSV、JSON 和 Parquet 文件。');
   }
-  return extension;
+  return format;
 }
 
-export function plainValue(value: unknown): unknown {
-  if (typeof value === 'bigint') return String(value);
-  if (Array.isArray(value)) return value.map(plainValue);
-  if (value !== null && typeof value === 'object') {
-    const object = value as { toArray?: () => Iterable<unknown>; toJSON?: () => unknown };
-    if (typeof object.toJSON === 'function') return plainValue(object.toJSON());
-    if (typeof object.toArray === 'function') return Array.from(object.toArray(), plainValue);
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plainValue(item)]));
-  }
-  return value;
-}
-
-/** Run the browser preset using the same native planner and decoder as the Node library. */
+/**
+ * Translate the playground settings into a profile request.
+ * Pearson runs on the first 20 numeric columns to bound the browser's query size.
+ */
 export async function profileDataset(
-  connection: ProfilingConnection,
+  connection: DuckDBConnection,
   table: string,
-  columns: readonly ProfileColumn[],
+  columns: readonly DuckDBColumn[],
   options: PlaygroundOptions,
 ): Promise<ProfileResult[]> {
   if (!columns.length) throw new Error('没有可分析的列。');
@@ -82,27 +78,18 @@ export async function profileDataset(
     'observation_count', 'present_count', 'missing_count', 'missing_rate', 'distinct_count',
     'min', 'max', 'mean', 'median', 'stddev_samp',
     { id: 'top_values', limit: 12, maxDistinctRatio: 1 },
+    'numeric_histogram', 'duplicate_group_count',
   ];
   if (options.mode === 'detailed') {
-    const existing = new Set(metrics.filter((metric) => typeof metric === 'string'));
-    metrics.push('sum', 'duplicate_count', 'min_length', 'max_length', ...additionalMetricIds.filter((id) => !existing.has(id)));
+    metrics.push(
+      'sum', 'duplicate_count', 'min_length', 'max_length', 'quantiles',
+      'distinct_rate', 'is_unique', 'columns_with_missing_count', 'all_missing_column_count',
+      'is_groupable', 'is_orderable', 'variance_samp', 'cv', 'skewness', 'excess_kurtosis',
+      'range', 'iqr', 'mad', 'negative_count', 'negative_rate', 'zero_count', 'zero_rate',
+      'infinity_count', 'infinity_rate', 'mean_length', 'median_length',
+      'min_timestamp', 'max_timestamp', 'time_span',
+    );
   }
-  const plan = createProfilingPlan(table, columns, { metrics, semantics: 'extended' });
-  const exact = [...new Set(plan.metrics.filter((metric) => ['integer', 'decimal', 'duration'].includes(metric.type)).map((metric) => metric.alias))];
-  // Arrow exposes decimal limbs; cast exact aggregates before crossing the browser boundary.
-  const sql = exact.length
-    ? `SELECT * REPLACE (${exact.map((alias) => `${identifier(alias)}::VARCHAR AS ${identifier(alias)}`).join(', ')}) FROM (${plan.sql})`
-    : plan.sql;
-  const rows = plan.decode((await connection.runAndReadAll(sql)).getRowObjectsJson()[0]);
-  const distributions = await nativeDistributions(connection, table, columns,
-    new Map(['numeric_histogram', ...(options.mode === 'detailed' ? ['quantiles'] : [])].map((id) => [id, true])),
-    { bins: options.bins, maxBins: 50 });
-  rows.push(...distributions.results);
-  rows.push(...await duplicateGroupStatistics(connection, table, columns, ['duplicate_group_count']));
-  if (options.correlations) {
-    // shortcut: browser correlations cover 20 numeric columns; add column selection for wider inputs.
-    const numeric = columns.filter((column) => kind(column.type) === 'numeric').slice(0, 20).map(({ name }) => name);
-    rows.push(...await pearsonCorrelations(connection, table, numeric));
-  }
-  return rows;
+  if (options.correlations) metrics.push('pearson_r');
+  return profile({ connection, table, columns, metrics, bins: options.bins, maxBins: 50, maxPearsonColumns: 20 });
 }

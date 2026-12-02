@@ -3,18 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile } from 'data_profiling';
+import { collectReportData, profile, readTableColumns } from 'data_profiling';
+import { fileFormatFromName, fileSource } from 'data_profiling/duckdb';
 
 const siteOrigin = 'https://data-profiling.antv.vision';
 const sampleFileRoot = fileURLToPath(new URL('../samples/files/', import.meta.url));
 const maxFileBytes = 20 * 1024 * 1024;
 const maxRequestBytes = maxFileBytes + 256 * 1024;
-const readers = {
-  csv: 'read_csv_auto(?, header = true)',
-  json: 'read_json_auto(?)',
-  parquet: 'read_parquet(?)',
-};
-
 function respond(response, status, data) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   response.end(JSON.stringify(data));
@@ -44,11 +39,11 @@ async function profileForm(form, { fileRoot: uploadedFileRoot }) {
   const dataset = form.get('dataset');
   const fileRoot = dataset === null ? sampleFileRoot : uploadedFileRoot;
   if (!fileRoot && Object.values(types ?? {}).some((role) => role === 'file' || role === 'image')) {
-    throw new Error('文件与图像统计需要指定允许读取的目录。请运行 npm run full:site -- /路径/到/文件目录。');
+    throw new Error('文件与图像统计需要指定允许读取的目录。请在 site 目录运行 npm run full -- /路径/到/文件目录。');
   }
 
-  const format = dataset instanceof File ? dataset.name.split('.').at(-1)?.toLowerCase() : undefined;
-  if (dataset !== null && (!(dataset instanceof File) || !format || !Object.hasOwn(readers, format) ||
+  const format = dataset instanceof File ? fileFormatFromName(dataset.name) : undefined;
+  if (dataset !== null && (!(dataset instanceof File) || !format ||
       !dataset.size || dataset.size > maxFileBytes)) throw new Error('请选择 20 MB 以内的 CSV、JSON 或 Parquet 数据。');
 
   const instance = await DuckDBInstance.create(':memory:', { threads: '1' });
@@ -60,13 +55,13 @@ async function profileForm(form, { fileRoot: uploadedFileRoot }) {
       directory = await mkdtemp(join(tmpdir(), 'data-profiling-site-'));
       const input = join(directory, `input.${format}`);
       await writeFile(input, new Uint8Array(await dataset.arrayBuffer()));
-      await connection.run(`CREATE TABLE input AS SELECT * FROM ${readers[format]}`, [input]);
+      await connection.run(`CREATE TABLE input AS SELECT * FROM ${fileSource(format)}`, [input]);
     } else {
       await connection.run(await readFile(new URL('../samples/orders.sql', import.meta.url), 'utf8'));
     }
-    const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")).getRowObjectsJson();
+    const columns = await readTableColumns(connection, 'input');
     if (!columns.length || columns.length > 200) throw new Error('请提供包含 1–200 列的数据。');
-    const results = await profile(connection, 'input', columns, { bins, maxBins: 50, types, timeIndex, orderBy, fileRoot });
+    const results = await profile({ connection, table: 'input', columns, bins, maxBins: 50, types, timeIndex, orderBy, fileRoot });
     const tableData = await collectReportData(connection, 'input', columns, { timeIndex, orderBy });
     return { results, tableData };
   } finally {

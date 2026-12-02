@@ -5,7 +5,8 @@ import { escape, label, numeric, shortNumber, text } from './format.js';
 import { chinese, type Translate } from './language.js';
 import { css } from './styles.js';
 import { indexTableData, isRecord, validateResult, validateRun } from './validation.js';
-export type { ReportRow, ReportRun, ReportTableData } from './data.js';
+export { collectReportData } from './data.js';
+export type { ReportDataOptions, ReportRow, ReportRun, ReportTableData } from './data.js';
 
 export interface ReportOptions {
   title?: string;

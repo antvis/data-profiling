@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { createProfilingPlan, type MetricValue, type ProfileResult } from 'data_profiling';
-import { columns, openFixture, profile } from './fixture.js';
+import { dictionary, type MetricConfig, type MetricValue, type ProfileResult } from 'data_profiling';
+import { readRows, readTableColumns, type DuckDBConnection } from 'data_profiling/duckdb';
+import { createProfilingPlan } from '../src/plan.js';
+import { columns, openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
 const number = (value: number): MetricValue => ({ type: 'number', value });
@@ -28,9 +30,61 @@ function columnMetrics(rows: ProfileResult[], name: string): Record<string, Metr
   return Object.fromEntries(rows.filter((row) => row.columns[0] === name).map((row) => [row.metric, row.value]));
 }
 
+const sampleMetrics = [
+  'row_count', 'column_count', 'missing_count', 'null_count', 'distinct_count', 'duplicate_count',
+  'top_values', 'min', 'max', 'min_length', 'max_length', 'mean', 'sum', 'stddev', 'median',
+];
+
+async function runPlan(connection: DuckDBConnection, table: string, metrics: readonly MetricConfig[]) {
+  const columns = await readTableColumns(connection, table);
+  const plan = createProfilingPlan(table, columns, { metrics });
+  return plan.decode(plan.sql ? (await readRows(connection, plan.sql))[0] : {});
+}
+
+test('metric families describe measurements independently of the single-query planner', () => {
+  assert.ok(Object.hasOwn(dictionary.table.missingness, 'missing_cell_rate'));
+  assert.ok(Object.hasOwn(dictionary.column.textLength, 'min_length'));
+  assert.ok(Object.hasOwn(dictionary.column.textLength, 'length_histogram'));
+  assert.ok(Object.hasOwn(dictionary.columnPair.pairwiseAssociations, 'pearson_r'));
+  assert.ok(Object.hasOwn(dictionary.columnPair.pairwiseAssociations, 'spearman_rho'));
+
+  const selected = [{ name: 'channel', type: 'VARCHAR' }];
+  const plan = createProfilingPlan('sample', selected, { metrics: ['min_length'] });
+  assert.equal(plan.metrics[0]?.metric, 'min_length');
+  const specialized = createProfilingPlan('sample', selected, { metrics: ['length_histogram'] });
+  assert.equal(specialized.sql, '');
+  assert.deepEqual(specialized.decodeWithDiagnostics({}), { results: [], skipped: [] });
+});
+
+test('table missingness handles a wide schema and counts NaN in extended mode', async (t) => {
+  const connection = await openFixture(t);
+  const width = 1200;
+  const selected = Array.from({ length: width }, (_, i) => ({
+    name: `c${i}`,
+    type: i === 0 ? 'DOUBLE' : 'INTEGER',
+  }));
+  const fields = [
+    "'NaN'::DOUBLE AS c0",
+    'NULL::INTEGER AS c1',
+    ...selected.slice(2).map(({ name }) => `1 AS ${name}`),
+  ];
+  await connection.run(`CREATE TABLE wide_missingness AS SELECT ${fields.join(', ')}`);
+  const plan = createProfilingPlan('wide_missingness', selected, {
+    metrics: Object.keys(dictionary.table.missingness),
+    semantics: 'extended',
+  });
+  const [row] = (await connection.runAndReadAll(plan.sql)).getRowObjectsJson();
+  assert.deepEqual(Object.fromEntries(plan.decode(row).map(({ metric, value }) => [metric, value])), {
+    missing_cell_count: integer('2'),
+    missing_cell_rate: number(2 / width),
+    columns_with_missing_count: integer('2'),
+    all_missing_column_count: integer('2'),
+  });
+});
+
 test('native profiling computes exact table and column statistics', async (t) => {
   const connection = await openFixture(t);
-  const rows = await profile(connection, 'sample');
+  const rows = await runPlan(connection, 'sample', sampleMetrics);
   assert.deepEqual(
     Object.fromEntries(rows.filter((row) => !row.columns.length).map(({ metric, value }) => [metric, value])),
     {
@@ -100,7 +154,7 @@ test('native profiling computes exact table and column statistics', async (t) =>
   assert.equal(new Set(rows.map((row) => JSON.stringify([row.columns, row.metric, row.parameters]))).size, rows.length);
 });
 
-test('default metrics retain supported targets and undefined values on empty or all-null inputs', async (t) => {
+test('selected metrics retain supported targets and undefined values on empty or all-null inputs', async (t) => {
   const connection = await openFixture(t);
   await connection.run(`
     CREATE TABLE boundaries (n DOUBLE, s VARCHAR, b BOOLEAN, d DATE);
@@ -108,7 +162,7 @@ test('default metrics retain supported targets and undefined values on empty or 
     INSERT INTO boundaries VALUES (NULL, NULL, NULL, NULL);
   `);
   for (const table of ['empty_input', 'boundaries']) {
-    const rows = await profile(connection, table);
+    const rows = await runPlan(connection, table, sampleMetrics);
     const count = table === 'empty_input' ? '0' : '1';
     assert.deepEqual(rows.find((row) => row.metric === 'row_count')?.value, integer(count));
     const counts = {
@@ -152,7 +206,7 @@ test('numeric and temporal bounds preserve precision and ignore non-finite obser
       (2::DOUBLE, DATE '2026-11-20'), ('Infinity', 'infinity'),
       ('-Infinity', '-infinity'), ('NaN', NULL), (NULL, NULL)) t(n, d);
   `);
-  const rows = await profile(connection, 'precise');
+  const rows = await runPlan(connection, 'precise', ['min', 'max', 'sum', 'stddev', 'median', 'mean']);
   for (const [name, value] of Object.entries({
     i: integer('9007199254740993'),
     d: { type: 'decimal', value: '12345678901234567890.123456789' },
@@ -171,7 +225,9 @@ test('numeric and temporal bounds preserve precision and ignore non-finite obser
     if (name === 'd') assert.deepEqual(metrics.median, value);
     if (['day', 'distant_day', 'ns', 'tz'].includes(name)) assert.ok(!('mean' in metrics));
   }
-  const special = await profile(connection, 'special');
+  const special = await runPlan(connection, 'special', [
+    'distinct_count', 'duplicate_count', 'missing_count', 'null_count', 'min', 'max', 'mean', 'sum', 'median', 'stddev',
+  ]);
   assert.deepEqual(columnMetrics(special, 'n'), {
     distinct_count: integer('4'),
     duplicate_count: integer('0'),
@@ -203,7 +259,7 @@ test('top values handle ties, truncation, the cardinality threshold and native c
       ('d', NULL), ('c', NULL), ('d', NULL), ('c', NULL)) t(s, e);
     CREATE VIEW threshold_input AS SELECT * FROM categories LIMIT 4;
   `);
-  const rows = await profile(connection, 'categories');
+  const rows = await runPlan(connection, 'categories', ['top_values']);
   assert.deepEqual(
     columnMetrics(rows, 's').top_values,
     frequencies(
@@ -222,7 +278,7 @@ test('top values handle ties, truncation, the cardinality threshold and native c
       ['a', '1'],
     ])
   );
-  const threshold = await profile(connection, 'threshold_input');
+  const threshold = await runPlan(connection, 'threshold_input', ['top_values']);
   assert.deepEqual(
     columnMetrics(threshold, 's').top_values,
     frequencies([
@@ -231,7 +287,7 @@ test('top values handle ties, truncation, the cardinality threshold and native c
     ])
   );
   await connection.run("INSERT INTO categories VALUES ('unique', NULL)");
-  assert.ok(!('top_values' in columnMetrics(await profile(connection, 'categories'), 's')));
+  assert.ok(!('top_values' in columnMetrics(await runPlan(connection, 'categories', ['top_values']), 's')));
 });
 
 test('unsupported types receive NULL and duplicate counts without breaking scalar metrics', async (t) => {
@@ -240,7 +296,7 @@ test('unsupported types receive NULL and duplicate counts without breaking scala
     [1, 2] AS list, [1]::INTEGER[1] AS array, {a: 1} AS struct,
     map(['a'], [1]) AS map, 'x'::BLOB AS blob, '1'::JSON AS json,
     INTERVAL '1 day' AS duration, TIME '12:00:00' AS time`);
-  const rows = await profile(connection, 'complex');
+  const rows = await runPlan(connection, 'complex', sampleMetrics);
   assert.equal(rows.length, 26);
   for (const row of rows.filter((row) => row.columns.length)) {
     assert.ok(['missing_count', 'null_count', 'duplicate_count'].includes(row.metric));
@@ -251,7 +307,7 @@ test('unsupported types receive NULL and duplicate counts without breaking scala
 test('string lengths count Unicode characters, empty strings and trailing spaces', async (t) => {
   const connection = await openFixture(t);
   await connection.run(`CREATE TABLE strings AS SELECT * FROM (VALUES ('😀'), ('中文 '), (''), (NULL)) t(v)`);
-  const metrics = columnMetrics(await profile(connection, 'strings', { metrics: ['min_length', 'max_length'] }), 'v');
+  const metrics = columnMetrics(await runPlan(connection, 'strings', ['min_length', 'max_length']), 'v');
   assert.deepEqual(metrics.min_length, integer('0'));
   assert.deepEqual(metrics.max_length, integer('3'));
 });
@@ -260,15 +316,16 @@ test('numeric aggregates retain native decimal median rounding and exact sums', 
   const connection = await openFixture(t);
   await connection.run(`CREATE TABLE decimal_input AS SELECT * FROM (VALUES
     (0.00::DECIMAL(38,2)), (0.01::DECIMAL(38,2)), (NULL)) t(v)`);
-  const metrics = columnMetrics(await profile(connection, 'decimal_input'), 'v');
+  const metrics = columnMetrics(await runPlan(connection, 'decimal_input', ['sum', 'median', 'stddev']), 'v');
   assert.deepEqual(metrics.sum, { type: 'decimal', value: '0.01' });
   assert.deepEqual(metrics.median, { type: 'decimal', value: '0.00' });
   assert.equal(metrics.stddev.type, 'number');
   if (metrics.stddev.type === 'number') assert.ok(Math.abs(Number(metrics.stddev.value) - Math.sqrt(0.00005)) < 1e-15);
   await connection.run(`CREATE TABLE no_finite AS SELECT * FROM (VALUES
     ('NaN'::DOUBLE), ('Infinity'::DOUBLE), ('-Infinity'::DOUBLE)) t(v)`);
-  const invalid = columnMetrics(await profile(connection, 'no_finite'), 'v');
-  for (const metric of ['min', 'max', 'mean', 'sum', 'stddev', 'median']) assert.deepEqual(invalid[metric], missing);
+  const numericMetrics = ['min', 'max', 'mean', 'sum', 'stddev', 'median'];
+  const invalid = columnMetrics(await runPlan(connection, 'no_finite', numericMetrics), 'v');
+  for (const metric of numericMetrics) assert.deepEqual(invalid[metric], missing);
 });
 
 test('top values support configured options and reject invalid parameters', async (t) => {
@@ -295,7 +352,7 @@ test('top values support configured options and reject invalid parameters', asyn
     ],
     [{ maxDistinctRatio: 0 }, null],
   ] as const) {
-    const rows = await profile(connection, 'sample', { metrics: [{ id: 'top_values', ...parameters }] });
+    const rows = await runPlan(connection, 'sample', [{ id: 'top_values', ...parameters }]);
     assert.deepEqual(columnMetrics(rows, 'channel').top_values ?? null, expected);
   }
   for (const parameters of [
@@ -310,7 +367,7 @@ test('top values support configured options and reject invalid parameters', asyn
     { unknown: 1 },
   ]) {
     await assert.rejects(
-      profile(connection, 'sample', { metrics: [{ id: 'top_values', ...parameters }] }),
+      runPlan(connection, 'sample', [{ id: 'top_values', ...parameters }]),
       /top_values/
     );
   }
@@ -420,12 +477,12 @@ test('schema references are safely quoted and invalid requests fail before execu
   assert.deepEqual(result.value, integer('5'));
   assert.deepEqual(result.columns, ['a\'"名']);
   assert.equal(result.table_name, table);
-  assert.throws(() => createProfilingPlan('', []));
+  assert.throws(() => createProfilingPlan('', [], { metrics: [] }));
   assert.throws(() =>
     createProfilingPlan('sample', [
       { name: 'a', type: 'INT' },
       { name: 'A', type: 'INT' },
-    ])
+    ], { metrics: [] })
   );
   for (const metrics of [['not_a_metric'], [{ id: 'sum', limit: 1 }]]) {
     assert.throws(() =>

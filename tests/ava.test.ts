@@ -7,11 +7,12 @@ import { openFixture } from './fixture.js';
 test('AVA example reuses a connection and maps named models without losing types or precision', async (t) => {
   const { profileForAva } = await import(pathToFileURL(resolve('examples/ava.mjs')).href);
   const connection = await openFixture(t);
-  await connection.run(`CREATE SCHEMA "sales""data";
-    CREATE TABLE "sales""data"."order""s" AS SELECT '9007199254740993'::BIGINT AS "__proto__",
+  await connection.run(`ATTACH ':memory:' AS archive;
+    CREATE SCHEMA archive."sales""data";
+    CREATE TABLE archive."sales""data"."order""s" AS SELECT '9007199254740993'::BIGINT AS "__proto__",
     'web' AS "constructor", DATE '2026-11-21' AS happened_at FROM range(2)`);
   const schema = { models: [{
-    name: 'business_orders', tableReference: { schema: 'sales"data', table: 'order"s' },
+    name: 'business_orders', tableReference: { catalog: 'archive', schema: 'sales"data', table: 'order"s' },
     columns: [
       { name: '__proto__', type: 'BIGINT' }, { name: 'constructor', type: 'VARCHAR' },
       { name: 'happened_at', type: 'DATE' },

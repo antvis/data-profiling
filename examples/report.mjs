@@ -1,8 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { collectReportData, profile } from 'data_profiling';
-import { renderReport } from 'data_profiling/report';
+import { collectReportData, profile, readTableColumns, renderReport } from 'data_profiling';
 import packageMetadata from '../package.json' with { type: 'json' };
 
 const instance = await DuckDBInstance.create(':memory:');
@@ -16,9 +15,7 @@ try {
     ['华东', '华西', '华北', '华南'][1 + i % 4] AS "地区",
     DATE '2026-11-01' + (i % 21)::INTEGER AS "下单日期"
     FROM range(128) t(i)`);
-  const columns = (
-    await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('订单')")
-  ).getRowObjectsJson();
+  const columns = await readTableColumns(connection, '订单');
   const started = performance.now();
   const settings = {
     metrics: [
@@ -30,7 +27,7 @@ try {
     bins: 12,
     timeIndex: '订单编号',
   };
-  const results = await profile(connection, '订单', columns, settings);
+  const results = await profile({ connection, table: '订单', columns, ...settings });
   const tableData = await collectReportData(connection, '订单', columns, settings);
   const output = process.argv[2] ?? 'artifacts/orders-report.html';
   if (process.argv[2] === undefined) await mkdir(dirname(output), { recursive: true });

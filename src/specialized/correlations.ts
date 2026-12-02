@@ -1,4 +1,5 @@
 import { ndtr } from './probability.js';
+import * as metricIds from '../metrics.js';
 import type { MetricValue } from '../types.js';
 import { number, undefinedValue } from './values.js';
 
@@ -13,9 +14,9 @@ type Emit = (metric: string, columns: string[], value: MetricValue) => void;
 export const numericRole = (role: string) => role === 'numeric' || role === 'timeseries';
 const categoricalRole = (role: string) => role === 'categorical' || role === 'boolean';
 export function pairEligible(metric: string, role: string) {
-  if (metric === 'phi_k') return role !== 'unknown';
-  if (metric === 'spearman_rho' || metric === 'kendall_tau') return numericRole(role);
-  return categoricalRole(role) || (metric === 'auto_correlation' && numericRole(role));
+  if (metric === metricIds.PHI_K) return role !== 'unknown';
+  if (metric === metricIds.SPEARMAN_RHO || metric === metricIds.KENDALL_TAU) return numericRole(role);
+  return categoricalRole(role) || (metric === metricIds.AUTO_CORRELATION && numericRole(role));
 }
 
 function averageRanks(values: readonly number[]) {
@@ -217,23 +218,23 @@ export function correlations(series: readonly Series[], metrics: readonly string
   for (let i = 0; i < series.length; i++) for (let j = i + 1; j < series.length; j++) {
     const a = series[i], b = series[j], pair = [a.name, b.name];
     const av = numeric.get(a.name), bv = numeric.get(b.name);
-    const auto = names.has('auto_correlation') && (av ? distinct.get(a.name)! > 1 : category(a)) && (bv ? distinct.get(b.name)! > 1 : category(b));
-    if (av && bv && (names.has('spearman_rho') || names.has('kendall_tau') || auto)) {
+    const auto = names.has(metricIds.AUTO_CORRELATION) && (av ? distinct.get(a.name)! > 1 : category(a)) && (bv ? distinct.get(b.name)! > 1 : category(b));
+    if (av && bv && (names.has(metricIds.SPEARMAN_RHO) || names.has(metricIds.KENDALL_TAU) || auto)) {
       const x: number[] = [], y: number[] = [];
       for (let k = 0; k < av.length; k++) {
         const first = av[k], second = bv[k];
         if (first !== null && second !== null) { x.push(first); y.push(second); }
       }
-      if (names.has('spearman_rho') || auto) {
+      if (names.has(metricIds.SPEARMAN_RHO) || auto) {
         const value = number(spearman(x, y));
-        if (names.has('spearman_rho')) emit('spearman_rho', pair, value);
-        if (auto) emit('auto_correlation', pair, value);
+        if (names.has(metricIds.SPEARMAN_RHO)) emit(metricIds.SPEARMAN_RHO, pair, value);
+        if (auto) emit(metricIds.AUTO_CORRELATION, pair, value);
       }
-      if (names.has('kendall_tau')) emit('kendall_tau', pair, number(kendall(x, y)));
+      if (names.has(metricIds.KENDALL_TAU)) emit(metricIds.KENDALL_TAU, pair, number(kendall(x, y)));
     } else if (auto) {
-      emit('auto_correlation', av || !bv ? pair : [...pair].reverse(), cramers(bin(a, false), bin(b, false)));
+      emit(metricIds.AUTO_CORRELATION, av || !bv ? pair : [...pair].reverse(), cramers(bin(a, false), bin(b, false)));
     }
-    if (names.has('cramers_v') && category(a) && category(b)) emit('cramers_v', pair, cramers(a.values, b.values));
-    if (names.has('phi_k') && phi(a) && phi(b)) emit('phi_k', pair, phiK(a, b));
+    if (names.has(metricIds.CRAMERS_V) && category(a) && category(b)) emit(metricIds.CRAMERS_V, pair, cramers(a.values, b.values));
+    if (names.has(metricIds.PHI_K) && phi(a) && phi(b)) emit(metricIds.PHI_K, pair, phiK(a, b));
   }
 }
