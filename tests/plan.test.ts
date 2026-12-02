@@ -2,9 +2,23 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { dictionary, type MetricConfig, type MetricValue, type ProfileResult } from 'data_profiling';
-import { readRows, readTableColumns, type DuckDBConnection } from 'data_profiling/duckdb';
-import { createProfilingPlan } from '../src/plan.js';
+import { mergeAggregateQuery, readRows, readTableColumns, type DuckDBConnection } from 'data_profiling/duckdb';
+import { createProfilingPlan } from '../src/profile.js';
 import { columns, openFixture } from './fixture.js';
+
+test('merged aggregates preserve aliases and return one row for an empty source', async (t) => {
+  const connection = await openFixture(t);
+  const sql = mergeAggregateQuery(
+    'range(0)',
+    { 'row"count': 'count(*)::VARCHAR' },
+    { fallback: '42' },
+  );
+  assert.deepEqual(await readRows(connection, sql), [{ 'row"count': '0', fallback: 42 }]);
+  assert.deepEqual(await readRows(connection, mergeAggregateQuery('range(0)', { fallback: '42' })), [{ fallback: 42 }]);
+  assert.deepEqual(await readRows(connection, mergeAggregateQuery(undefined, { constant: '1' })), [{ constant: 1 }]);
+  assert.equal(mergeAggregateQuery('range(0)', {}), '');
+  assert.throws(() => mergeAggregateQuery('range(0)', { Total: '1' }, { total: '2' }), /Duplicate aggregate alias/);
+});
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
 const number = (value: number): MetricValue => ({ type: 'number', value });

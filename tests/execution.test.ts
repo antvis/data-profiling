@@ -14,7 +14,7 @@ import {
   type ProfileResult,
   type MetricValue,
 } from 'data_profiling';
-import { createProfilingPlan } from '../src/plan.js';
+import { createProfilingPlan } from '../src/profile.js';
 import { openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });

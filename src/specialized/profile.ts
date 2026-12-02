@@ -6,12 +6,11 @@ import {
   quoteIdentifier,
   readRows,
   tableSource,
-  type DuckDBColumn,
   type DuckDBConnection,
 } from '../duckdb.js';
 import { chiSquareStatistic } from '../distributions.js';
 import * as metricIds from '../metrics.js';
-import type { ProfileSettings } from '../profile.js';
+import type { ColumnWithRole, ProfileSettings } from '../options.js';
 import type { MetricValue, ProfileResult } from '../types.js';
 import { memoryStatistics } from './memory.js';
 import type { Series } from './correlations.js';
@@ -20,7 +19,6 @@ import { resourceStatistics } from './resources.js';
 import { pathStatistics, textLengthStatistics, textStatistics, urlStatistics } from './text.js';
 import { addCount, histogram, number, preciseQuantiles } from './values.js';
 
-type RoleColumn = DuckDBColumn & { role: string };
 type ChiInput = { column: string; statistic: number; dof: number };
 const numeric = (role: string) => role === 'numeric' || role === 'timeseries';
 const textMetrics = [metricIds.LENGTH_COUNTS, metricIds.LENGTH_HISTOGRAM, ...Object.keys(metricIds.dictionary.column.textContent)];
@@ -42,7 +40,7 @@ const pairMetrics = [
   metricIds.SPEARMAN_RHO, metricIds.KENDALL_TAU, metricIds.CRAMERS_V, metricIds.PHI_K, metricIds.AUTO_CORRELATION,
 ] as const satisfies readonly (keyof typeof metricIds.dictionary.columnPair.pairwiseAssociations)[];
 
-function groupedMetrics(column: RoleColumn, selected: ReadonlySet<string>, completed: ReadonlyMap<string, Set<string>>) {
+function groupedMetrics(column: ColumnWithRole, selected: ReadonlySet<string>, completed: ReadonlyMap<string, Set<string>>) {
   const { role } = column;
   const text = ['categorical', 'text', 'url', 'path', 'file', 'image'].includes(role);
   const paths = ['path', 'file', 'image'].includes(role);
@@ -73,7 +71,7 @@ function formatParameters(metric: string, options: ProfileSettings) {
   return {};
 }
 
-export async function specializedProfile(connection: DuckDBConnection, tableName: string, columns: readonly RoleColumn[],
+export async function specializedProfile(connection: DuckDBConnection, tableName: string, columns: readonly ColumnWithRole[],
   selected: ReadonlySet<string>, options: ProfileSettings, completed: ReadonlyMap<string, Set<string>>, pendingChi: readonly ChiInput[]) {
   const source = tableSource(tableName);
   const results: ProfileResult[] = [];

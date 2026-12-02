@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
+import { ALL_METRICS } from 'data_profiling';
 import { readRows, readTableColumns } from 'data_profiling/duckdb';
-import { createProfilingPlan } from '../dist/plan.js';
+import { createProfilingPlan } from '../dist/profile.js';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 0, 'row count must be a positive safe integer');
@@ -35,7 +36,7 @@ for (const [name, projection, firstColumn] of [
     const columns = await readTableColumns(connection, 'input');
     for (const [mode, metrics] of [
       ['default', defaults],
-      ['all', undefined],
+      ['all', ALL_METRICS],
       ['streaming', streaming],
       ['sum', ['sum']],
     ]) {

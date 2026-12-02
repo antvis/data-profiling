@@ -10,7 +10,7 @@ import {
   type DuckDBConnection,
 } from './duckdb.js';
 import { CHI_SQUARED_P_VALUE, CHI_SQUARED_STATISTIC, NUMERIC_HISTOGRAM, QUANTILES, dictionary } from './metrics.js';
-import type { ProfileOptions } from './profile.js';
+import type { ProfileOptions } from './options.js';
 import { scalar, type MetricValue, type ProfileResult } from './types.js';
 
 const chiSquareMetrics = Object.keys(dictionary.column.chiSquare);

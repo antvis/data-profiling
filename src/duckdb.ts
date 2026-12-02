@@ -32,6 +32,30 @@ export function tableSource(tableName: string): string {
 }
 
 /**
+ * Merge groups of named SQL expressions into one global aggregate SELECT.
+ * Pass a FROM fragment for a shared source, or undefined for source-free expressions.
+ */
+export function mergeAggregateQuery(
+  source: string | undefined,
+  ...groups: Readonly<Record<string, string>>[]
+): string {
+  const aliases = new Set<string>();
+  const expressions = groups.flatMap((group) =>
+    Object.entries(group).map(([alias, expression]) => {
+      const key = alias.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+      if (aliases.has(key)) throw new Error(`Duplicate aggregate alias: ${alias}`);
+      aliases.add(key);
+      return `${expression} AS ${quoteIdentifier(alias)}`;
+    }),
+  );
+  if (!expressions.length) return '';
+
+  const select = `SELECT ${expressions.join(',\n')}`;
+  // The empty grouping set returns one row even for constants over an empty source.
+  return source === undefined ? select : `${select} FROM ${source} GROUP BY ()`;
+}
+
+/**
  * Build a FROM source for reading a table or view's column metadata.
  * Use the same reference as tableSource so schema queries and row queries target the same object.
  */

@@ -13,6 +13,7 @@ import {
   type DuckDBConnection,
 } from './duckdb.js';
 import * as metricIds from './metrics.js';
+import type { ColumnWithRole } from './options.js';
 import { scalar, type MetricValue, type ProfileResult } from './types.js';
 
 export function topValuesSql(source: string, column: string, limit: number, maxDistinctRatio: number) {
@@ -65,7 +66,7 @@ type FrequencyMetric = (typeof frequencyMetrics)[number];
 export async function frequencyStatistics(
   connection: DuckDBConnection,
   tableName: string,
-  columns: readonly (DuckDBColumn & { role: string })[],
+  columns: readonly ColumnWithRole[],
   requested: ReadonlyMap<string, unknown>,
 ): Promise<ProfileResult[]> {
   const results: ProfileResult[] = [];
