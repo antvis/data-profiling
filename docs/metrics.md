@@ -94,7 +94,7 @@
 
 ### 波动与分布形状
 
-延展语义下，浮点列含无穷值时，样本标准差、样本方差、变异系数、偏度和超额峰度返回 `NaN`。有限观测不足时，样本波动量可能返回 `null`。
+浮点列含无穷值时，样本标准差、样本方差、变异系数、偏度和超额峰度返回 `NaN`。有限观测不足时，样本波动量可能返回 `null`。
 
 | 指标 | 统计口径 | 作用与重点关注场景 |
 | --- | --- | --- |
@@ -337,7 +337,7 @@
 
 `profile()` 默认使用 `BASIC_METRICS`，包含 `row_count`、`null_count`、`distinct_count`、`top_values`、`min`、`max` 和 `mean`。原先依赖省略 `metrics` 计算全量指标的调用需要显式传入 `metrics: ALL_METRICS`。`metrics` 也可接收 ID 子集，空数组表示不计算，重复 ID 以最后一项为准。[AVA 接入说明](./ava.md)
 
-对于合并到同一条 DuckDB 查询的指标，`nativeSemantics: 'finite'` 让缺失只计 SQL `NULL`，位置和离散等数值摘要使用有限值。特殊值计数仍可检测无穷值。默认使用 `'extended'`，将浮点 `NaN` 计为缺失，并按指标保留无穷值。`onSkip` 报告这条查询的指标跳过原因，包括 `unsupported_type` 和 `cardinality_limit`。
+`onSkip` 报告 DuckDB 聚合查询中的指标跳过原因，包括 `unsupported_type` 和 `cardinality_limit`。
 
 | 配置 | 默认值与统计影响 |
 | --- | --- |

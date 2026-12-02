@@ -30,7 +30,6 @@ const results = await profile({
   table: tableName,
   columns,
   metrics: BASIC_METRICS,
-  nativeSemantics: 'finite',
   onSkip: (item) => skipped.push(item),
 });
 ```
@@ -46,7 +45,7 @@ const results = await profile({
 
 对于合并到同一条 DuckDB 查询中的指标，`onSkip` 会用该次查询的诊断报告跳过原因。指标值由 `profile` 返回，示例把跳过项存放在 `skipped` 数组中。
 
-`nativeSemantics: 'finite'` 对应 AVA 的原生聚合口径，缺失只计 SQL NULL，数值摘要使用有限值。`profile` 默认采用 `extended`，将 NaN 计为缺失，并在支持的聚合中保留无穷值。
+`profile()` 将 SQL `NULL` 和浮点 `NaN` 计为缺失，并在支持的聚合中保留无穷值。[通用统计口径](./metrics.md#通用统计口径)
 
 ## 将结果交给 AVA
 

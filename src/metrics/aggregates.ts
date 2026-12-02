@@ -6,13 +6,12 @@ import {
   columnKind,
   mergeAggregateQuery,
   nanAsNull,
-  quoteIdentifier,
   tableSource,
   temporalTextSql,
   validateTableSchema,
   type DuckDBColumn,
 } from '../duckdb.js';
-import type { ProfileOptions, SelectedMetrics } from '../options.js';
+import type { SelectedMetrics } from '../options.js';
 import {
   scalar,
   type MetricValue,
@@ -42,15 +41,11 @@ export interface ProfilingPlan {
 export function createProfilingPlan(
   tableName: string,
   columns: readonly DuckDBColumn[],
-  { metrics, semantics }: { metrics: SelectedMetrics; semantics?: ProfileOptions['nativeSemantics'] },
+  { metrics }: { metrics: SelectedMetrics },
   ...extraAggregateGroups: Readonly<Record<string, string>>[]
 ): ProfilingPlan {
   validateTableSchema(tableName, columns);
   const source = tableSource(tableName);
-  const input = (field: DuckDBColumn) =>
-    semantics === 'extended'
-      ? nanAsNull(field)
-      : quoteIdentifier(field.name);
   const aggregates = new Map<string, string>();
   const planned: PlannedMetric[] = [];
   const omitted: ProfileSkip[] = [];
@@ -84,7 +79,7 @@ export function createProfilingPlan(
       result(id, undefined, aggregate(tableSizeExpression), 'integer');
       continue;
     }
-    const tableMissingnessExpression = tableMissingnessSql(id, columns, input);
+    const tableMissingnessExpression = tableMissingnessSql(id, columns);
     if (tableMissingnessExpression !== undefined) {
       result(
         id,
@@ -97,7 +92,7 @@ export function createProfilingPlan(
     const build = columnStatisticsSql[id];
     if (!build && !parameters) continue;
     for (const field of columns) {
-      const value = input(field);
+      const value = nanAsNull(field);
       const kind = columnKind(field.type);
       if (parameters && (kind === 'string' || kind === 'boolean')) {
         const top = topValuesSql(source, value, parameters.limit, parameters.maxDistinctRatio);
@@ -116,7 +111,6 @@ export function createProfilingPlan(
         value,
         type: field.type,
         kind,
-        extended: semantics === 'extended',
       });
       if (statistic) {
         result(id, field, aggregate(statistic.expression), statistic.type);

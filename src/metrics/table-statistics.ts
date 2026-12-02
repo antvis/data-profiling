@@ -26,13 +26,12 @@ export function tableSizeSql(
 export function tableMissingnessSql(
   metric: string,
   columns: readonly DuckDBColumn[],
-  input: (column: DuckDBColumn) => string,
 ): string | undefined {
   if (!Object.hasOwn(metricIds.dictionary.table.missingness, metric)) return undefined;
   if (!columns.length) return '0';
 
   // Flat lists keep expression depth constant as the schema grows.
-  const counts = columns.map((column) => `count(${input(column)})`);
+  const counts = columns.map((column) => `count(${nanAsNull(column)})`);
   if (metric === metricIds.ALL_MISSING_COLUMN_COUNT) {
     const allMissing = counts.map((count) => `(${count} = 0)::BIGINT`);
     return `CASE WHEN count(*) > 0 THEN list_sum([${allMissing.join(', ')}]) ELSE 0 END`;

@@ -24,7 +24,6 @@ export async function profileForAva(connection, schema, metrics = BASIC_METRICS)
       table,
       columns,
       metrics: [...metrics, 'profiling_type'],
-      nativeSemantics: 'finite',
       onSkip: (item) => skipped.push(item),
     });
     const forTarget = (name) => results.filter((result) =>

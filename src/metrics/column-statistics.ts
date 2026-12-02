@@ -13,7 +13,6 @@ type ColumnInput = {
   value: string;
   type: string;
   kind: ReturnType<typeof columnKind>;
-  extended: boolean;
 };
 
 type ColumnSql = { expression: string; type: MetricValue['type'] };
@@ -45,34 +44,25 @@ function finiteInputFilter({ value, type, kind }: ColumnInput): string {
     : '';
 }
 
-function summaryFilter(column: ColumnInput): string {
-  return column.kind === 'date' || !column.extended
-    ? finiteInputFilter(column)
-    : '';
-}
-
 function dispersionResult(
-  { value, type, extended }: ColumnInput,
+  { value, type }: ColumnInput,
   expression: string,
 ): ColumnSql {
   return {
-    expression:
-      extended && isFloatingPointType(type)
-        ? `CASE WHEN count(*) FILTER (WHERE isinf(${value})) > 0 THEN 'NaN'::DOUBLE ELSE ${expression} END`
-        : expression,
+    expression: isFloatingPointType(type)
+      ? `CASE WHEN count(*) FILTER (WHERE isinf(${value})) > 0 THEN 'NaN'::DOUBLE ELSE ${expression} END`
+      : expression,
     type: 'number',
   };
 }
 
 function zeroForConstantSamples(
-  { value, extended }: ColumnInput,
+  value: string,
   filter: string,
   expression: string,
   minimum: number,
 ): string {
-  return extended
-    ? `CASE WHEN count(${value})${filter} >= ${minimum} AND min(${value})${filter} = max(${value})${filter} THEN 0 ELSE ${expression} END`
-    : expression;
+  return `CASE WHEN count(${value})${filter} >= ${minimum} AND min(${value})${filter} = max(${value})${filter} THEN 0 ELSE ${expression} END`;
 }
 
 export const columnStatisticsSql: Readonly<
@@ -134,16 +124,18 @@ export const columnStatisticsSql: Readonly<
   [metricIds.MIN]: (column) => {
     const { value, type, kind } = column;
     if (kind !== 'numeric' && kind !== 'date') return undefined;
+    const filter = kind === 'date' ? finiteInputFilter(column) : '';
     return {
-      expression: `min(${value})${summaryFilter(column)}`,
+      expression: `min(${value})${filter}`,
       type: scalarColumnType(type),
     };
   },
   [metricIds.MAX]: (column) => {
     const { value, type, kind } = column;
     if (kind !== 'numeric' && kind !== 'date') return undefined;
+    const filter = kind === 'date' ? finiteInputFilter(column) : '';
     return {
-      expression: `max(${value})${summaryFilter(column)}`,
+      expression: `max(${value})${filter}`,
       type: scalarColumnType(type),
     };
   },
@@ -167,18 +159,17 @@ export const columnStatisticsSql: Readonly<
       : undefined,
 
   // Numeric summaries
-  [metricIds.MEAN]: (column) =>
-    column.kind === 'numeric'
+  [metricIds.MEAN]: ({ value, kind }) =>
+    kind === 'numeric'
       ? {
-          expression: `avg(${column.value})${summaryFilter(column)}`,
+          expression: `avg(${value})`,
           type: 'number',
         }
       : undefined,
-  [metricIds.SUM]: (column) => {
-    const { value, type, kind } = column;
+  [metricIds.SUM]: ({ value, type, kind }) => {
     if (kind !== 'numeric') return undefined;
     return {
-      expression: `sum(${value})${summaryFilter(column)}`,
+      expression: `sum(${value})`,
       type: /^UHUGEINT$/i.test(type) ? 'number' : scalarColumnType(type),
     };
   },
@@ -189,11 +180,11 @@ export const columnStatisticsSql: Readonly<
           `stddev_samp(${column.value})${finiteInputFilter(column)}`,
         )
       : undefined,
-  [metricIds.MEDIAN]: (column) =>
-    column.kind === 'numeric'
+  [metricIds.MEDIAN]: ({ value, type, kind }) =>
+    kind === 'numeric'
       ? {
-          expression: `median(${column.value})${summaryFilter(column)}`,
-          type: interpolatedColumnType(column.type),
+          expression: `median(${value})`,
+          type: interpolatedColumnType(type),
         }
       : undefined,
   [metricIds.VARIANCE_SAMP]: (column) =>
@@ -224,7 +215,7 @@ export const columnStatisticsSql: Readonly<
     if (kind !== 'numeric') return undefined;
     const filter = finiteInputFilter(column);
     const expression = zeroForConstantSamples(
-      column,
+      value,
       filter,
       `skewness(${value})${filter}`,
       3,
@@ -236,36 +227,32 @@ export const columnStatisticsSql: Readonly<
     if (kind !== 'numeric') return undefined;
     const filter = finiteInputFilter(column);
     const expression = zeroForConstantSamples(
-      column,
+      value,
       filter,
       `kurtosis(${value})${filter}`,
       4,
     );
     return dispersionResult(column, expression);
   },
-  [metricIds.RANGE]: (column) => {
-    const { value, type, kind } = column;
+  [metricIds.RANGE]: ({ value, type, kind }) => {
     if (kind !== 'numeric') return undefined;
-    const filter = summaryFilter(column);
     return {
-      expression: `max(${value})${filter} - min(${value})${filter}`,
+      expression: `max(${value}) - min(${value})`,
       type: scalarColumnType(type),
     };
   },
-  [metricIds.IQR]: (column) => {
-    const { value, type, kind } = column;
+  [metricIds.IQR]: ({ value, type, kind }) => {
     if (kind !== 'numeric') return undefined;
-    const filter = summaryFilter(column);
     return {
-      expression: `quantile_cont(${value}, 0.75)${filter} - quantile_cont(${value}, 0.25)${filter}`,
+      expression: `quantile_cont(${value}, 0.75) - quantile_cont(${value}, 0.25)`,
       type: interpolatedColumnType(type),
     };
   },
-  [metricIds.MAD]: (column) =>
-    column.kind === 'numeric'
+  [metricIds.MAD]: ({ value, type, kind }) =>
+    kind === 'numeric'
       ? {
-          expression: `mad(${column.value})${summaryFilter(column)}`,
-          type: interpolatedColumnType(column.type),
+          expression: `mad(${value})`,
+          type: interpolatedColumnType(type),
         }
       : undefined,
 

@@ -11,8 +11,6 @@ export interface ProfileOptions {
   columns?: readonly DuckDBColumn[];
   /** Defaults to BASIC_METRICS. Pass ALL_METRICS for the full catalog. */
   metrics?: readonly MetricConfig[];
-  /** Missingness and number semantics for single-query aggregates. Defaults to extended. */
-  nativeSemantics?: 'finite' | 'extended';
   /** Report a skipped single-query aggregate without changing the result array. */
   onSkip?: (skip: ProfileSkip) => void;
   types?: Readonly<Record<string, ProfileRole>>;
@@ -78,7 +76,6 @@ export function assignedType(name: string, options: ProfileSettings) {
 export function validateOptions(options: ProfileSettings): void {
   const optionNames = [
     'metrics',
-    'nativeSemantics',
     'onSkip',
     'types',
     'timeIndex',
@@ -99,11 +96,6 @@ export function validateOptions(options: ProfileSettings): void {
   for (const key of Object.keys(options))
     if (!optionNames.includes(key))
       throw new Error(`Unknown profiling option: ${key}`);
-  if (
-    options.nativeSemantics !== undefined &&
-    !['finite', 'extended'].includes(options.nativeSemantics)
-  )
-    throw new Error('Invalid nativeSemantics');
   if (options.onSkip !== undefined && typeof options.onSkip !== 'function')
     throw new Error('Invalid onSkip');
   for (const key of ['metrics', 'quantiles', 'stopWords', 'orderBy'] as const)

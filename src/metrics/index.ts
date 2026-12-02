@@ -38,7 +38,7 @@ export async function calculateMetrics(context: MetricContext): Promise<ProfileR
   const plan = createProfilingPlan(
     table,
     columns,
-    { metrics, semantics: options.nativeSemantics ?? 'extended' },
+    { metrics },
     distributionPlan.aggregates,
     pearson.aggregates,
   );
