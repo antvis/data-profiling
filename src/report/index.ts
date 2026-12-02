@@ -110,12 +110,13 @@ function pairwise(rows: ProfileResult[], prefix: string, columnLink: (name: stri
   const ordered = [...methods].sort(([a], [b]) => Number(b === 'auto_correlation') - Number(a === 'auto_correlation'));
   const matrices = ordered.map(([method, metrics], index) => {
     const name = escape(label(method, t));
+    const symmetric = correlations.has(method);
     const names = [...new Set(metrics.flatMap((row) => row.columns))];
     const cells = new Map(metrics.map((row) => [JSON.stringify(row.columns), row.value]));
     const matrix = table([t('Column'), ...names], names.map((name) => [columnLink(name), ...names.map((other) => {
-      const value = cells.get(JSON.stringify([name, other]));
+      const value = cells.get(JSON.stringify([name, other])) ?? (symmetric ? cells.get(JSON.stringify([other, name])) : undefined);
       const number = numeric(value);
-      return value && number !== undefined && correlations.has(method)
+      return value && number !== undefined && symmetric
         ? coefficient(value, number, t)
         : markup(value, t);
     })]));

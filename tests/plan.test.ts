@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { dictionary, type MetricConfig, type MetricValue, type ProfileResult } from 'data_profiling';
 import { mergeAggregateQuery, readRows, tableInfoSource, type DuckDBColumn, type DuckDBConnection } from 'data_profiling/duckdb';
-import { createProfilingPlan } from '../src/metrics/aggregates.js';
+import { createProfilingPlan as planAggregates } from '../src/metrics/aggregates.js';
+import { selectMetrics, type ProfileOptions } from '../src/options.js';
 import { columns, openFixture } from './fixture.js';
 
 test('merged aggregates preserve aliases and return one row for an empty source', async (t) => {
@@ -48,6 +49,14 @@ const sampleMetrics = [
   'row_count', 'column_count', 'missing_count', 'null_count', 'distinct_count', 'duplicate_count',
   'top_values', 'min', 'max', 'min_length', 'max_length', 'mean', 'sum', 'stddev', 'median',
 ];
+
+function createProfilingPlan(
+  table: string,
+  columns: readonly DuckDBColumn[],
+  { metrics, semantics }: { metrics: readonly MetricConfig[]; semantics?: ProfileOptions['nativeSemantics'] },
+) {
+  return planAggregates(table, columns, { metrics: selectMetrics(metrics), semantics });
+}
 
 async function runPlan(connection: DuckDBConnection, table: string, metrics: readonly MetricConfig[]) {
   const columns = (await readRows(

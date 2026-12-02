@@ -1,9 +1,10 @@
 import {
   columnKind,
-  histogramUpperBoundsSql,
+  integerByteWidth,
   isDecimalType,
   isWideIntegerType,
   quoteIdentifier,
+  quoteLiteral,
   readRows,
   tableSource,
   type DuckDBColumn,
@@ -12,6 +13,7 @@ import {
 import type { ProfileOptions } from '../options.js';
 import { scalar, type MetricValue, type ProfileResult } from '../types.js';
 import { CHI_SQUARED_P_VALUE, CHI_SQUARED_STATISTIC, NUMERIC_HISTOGRAM, QUANTILES, dictionary } from './dictionary.js';
+import { automaticBins, binDensity, histogramEdges, maxAutomaticChiBins } from './histogram.js';
 
 const chiSquareMetrics = Object.keys(dictionary.column.chiSquare);
 
@@ -21,7 +23,7 @@ export interface ChiSquareTest {
   dof: number;
 }
 
-export function usesExactQuantiles(type: string) {
+function usesExactQuantiles(type: string) {
   return isDecimalType(type) || isWideIntegerType(type);
 }
 
@@ -45,15 +47,20 @@ export function planDistributions(
   const numeric = histogram || chi || quantiles
     ? columns.filter(({ type }) => columnKind(type) === 'numeric')
     : [];
-  // Exact decimal and wide-integer interpolation uses grouped values in Node.js.
+  // Exact decimal and wide-integer interpolation uses grouped values from DuckDB.
   const quantileColumns = quantiles ? numeric.filter(({ type }) => !usesExactQuantiles(type)) : [];
+  const exactQuantileColumns = quantiles ? numeric.filter(({ type }) => usesExactQuantiles(type)) : [];
   const histogramColumns = histogram || chi ? numeric : [];
   const points = options.quantiles ?? [0.05, 0.25, 0.5, 0.75, 0.95];
   const aggregates: Record<string, string> = {};
-  quantileColumns.forEach(({ name }, index) => {
+  quantileColumns.forEach(({ name, type }, index) => {
     const col = quoteIdentifier(name);
     const probabilities = points.map((point) => `${point}::DOUBLE`).join(',');
     aggregates[`q${index}`] = `quantile_cont(${col},[${probabilities}]) FILTER (WHERE NOT isnan(${col}::DOUBLE))`;
+    if (integerByteWidth(type) === 8) {
+      const safe = Number.MAX_SAFE_INTEGER;
+      aggregates[`wideq${index}`] = `min(${col}) < -${safe} OR max(${col}) > ${safe}`;
+    }
   });
   histogramColumns.forEach(({ name }, index) => {
     const col = quoteIdentifier(name);
@@ -64,7 +71,7 @@ export function planDistributions(
     if (histogram && options.bins !== 0) aggregates[`d${index}`] = `count(DISTINCT ${col}) ${filter}`;
     if (chi || options.bins === 0) aggregates[`quartiles${index}`] = `quantile_cont(${col}::DOUBLE,[.25,.75]) ${filter}`;
   });
-  return { aggregates, quantileColumns, histogramColumns, points, histogram, chi, requested, options };
+  return { aggregates, quantileColumns, exactQuantileColumns, histogramColumns, points, histogram, chi, requested, options };
 }
 
 export async function numericDistributions(
@@ -73,15 +80,20 @@ export async function numericDistributions(
   plan: ReturnType<typeof planDistributions>,
   meta: Record<string, unknown>,
 ) {
-  const { quantileColumns, histogramColumns, points, histogram, chi, requested, options } = plan;
+  const { quantileColumns, exactQuantileColumns, histogramColumns, points, histogram, chi, requested, options } = plan;
   const results: ProfileResult[] = [];
   const chiTests: ChiSquareTest[] = [];
   const emit = (column: string, metric: string, value: MetricValue, parameters: Record<string, unknown> = {}) => {
     results.push({ protocol_version: 1, table_name: tableName, columns: [column], metric, parameters, value });
   };
-  quantileColumns.forEach(({ name }, index) => {
+  const groupedQuantiles = [...exactQuantileColumns];
+  quantileColumns.forEach((column, index) => {
+    if (meta[`wideq${index}`] === true) {
+      groupedQuantiles.push(column);
+      return;
+    }
     const values = meta[`q${index}`] as (number | string)[] | null;
-    emit(name, QUANTILES, {
+    emit(column.name, QUANTILES, {
       type: 'object',
       value: Object.fromEntries(points.map((point, i) => [String(point), scalar('number', values?.[i])])),
     }, { quantiles: points });
@@ -95,26 +107,16 @@ export async function numericDistributions(
     for (const test of [...(histogram ? [false] : []), ...(chi ? [true] : [])]) {
       let edges: number[] = [];
       if (n) {
-        if (low === high) {
-          const epsilon = low === 0 ? 0.5 : Math.abs(low) * 0.1;
-          edges = [low - epsilon, high + epsilon];
-        } else {
-          let bins: number;
+        let bins = 1;
+        if (low !== high) {
           if (test || options.bins === 0) {
-            const quartiles = meta[`quartiles${index}`] as number[];
-            const fd = (2 * (quartiles[1] - quartiles[0])) / Math.cbrt(n),
-              sturges = (high - low) / (Math.log2(n) + 1);
-            bins = Math.max(1, Math.ceil((high - low) / (fd > 0 ? Math.min(fd, sturges) : sturges)));
-            if (!test) bins = Math.min(bins, options.maxBins ?? 250);
+            const [q1, q3] = meta[`quartiles${index}`] as number[];
+            bins = automaticBins(low, high, q1, q3, n, test ? maxAutomaticChiBins : options.maxBins ?? 250);
           } else {
             bins = Math.min(options.bins ?? 50, options.maxBins ?? 250, Number(meta[`d${index}`]));
           }
-          if (!Number.isSafeInteger(bins) || bins > 100000) throw new Error('Automatic histogram exceeds 100000 bins');
-          const step = (high - low) / bins;
-          edges = Array.from({ length: bins + 1 }, (_, i) => (i === bins ? high : low + i * step));
-          // Floating-point rounding can collapse adjacent bin edges.
-          edges = [...new Set(edges)];
         }
+        edges = histogramEdges(low, high, bins);
       }
       jobs.push({ column, edges, chi: test, alias: `h${jobs.length}` });
     }
@@ -124,8 +126,11 @@ export async function numericDistributions(
     ? (await readRows(connection, `SELECT ${active
         .map((job) => {
           const col = quoteIdentifier(job.column.name);
-          const upper = histogramUpperBoundsSql(job.edges);
-          return `map_values(histogram(${col}::DOUBLE,[${upper}]) FILTER (WHERE isfinite(${col}::DOUBLE))) AS ${job.alias}`;
+          const bounds = job.edges.slice(1);
+          // A single list literal keeps large bin counts from generating thousands of SQL expressions.
+          const upper = `list_transform(${quoteLiteral(JSON.stringify(bounds))}::DOUBLE[], lambda bound, i:
+            CASE WHEN i = ${bounds.length} THEN bound ELSE nextafter(bound, '-Infinity'::DOUBLE) END)`;
+          return `map_values(histogram(${col}::DOUBLE, ${upper}) FILTER (WHERE isfinite(${col}::DOUBLE))) AS ${job.alias}`;
         })
         .join(', ')} FROM ${tableSource(tableName)}`))[0]
     : {};
@@ -152,7 +157,7 @@ export async function numericDistributions(
               type: 'list',
               value: counts.map((count, i) =>
                 options.density
-                  ? scalar('number', Number(count) / (total * (job.edges[i + 1] - job.edges[i])))
+                  ? scalar('number', binDensity(Number(count), total, job.edges[i], job.edges[i + 1]))
                   : scalar('integer', count)
               ),
             },
@@ -161,6 +166,17 @@ export async function numericDistributions(
         },
         { bins: options.bins ?? 50, maxBins: options.maxBins ?? 250, density: options.density ?? false }
       );
+    }
+  }
+  if (groupedQuantiles.length) {
+    const { preciseQuantiles } = await import('./values.js');
+    const source = tableSource(tableName);
+    for (const column of groupedQuantiles) {
+      const field = quoteIdentifier(column.name);
+      const rows = await readRows(connection,
+        `SELECT ${field}::VARCHAR AS value, count(*)::VARCHAR AS n FROM ${source} WHERE ${field} IS NOT NULL GROUP BY 1`);
+      const counts = new Map(rows.map(({ value, n }) => [String(value), BigInt(String(n))]));
+      emit(column.name, QUANTILES, preciseQuantiles(counts, points, isDecimalType(column.type)), { quantiles: points });
     }
   }
   return { results, chiTests };

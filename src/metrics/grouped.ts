@@ -1,13 +1,13 @@
-import { columnJsonSql, columnKind, isDecimalType, readRows, tableSource } from '../duckdb.js';
+import { columnJsonSql, columnKind, readRows, tableSource } from '../duckdb.js';
 import type { ColumnWithRole, SelectedMetrics } from '../options.js';
 import type { MetricValue } from '../types.js';
 import { dateStatistics } from './dates.js';
 import * as metricIds from './dictionary.js';
-import { chiSquareStatistic, usesExactQuantiles, type ChiSquareTest } from './distributions.js';
+import { chiSquareStatistic, type ChiSquareTest } from './distributions.js';
 import type { EmitMetric, MetricContext } from './index.js';
 import { resourceStatistics } from './resources.js';
 import { pathStatistics, textLengthStatistics, textStatistics, urlStatistics } from './text.js';
-import { histogram, number, preciseQuantiles } from './values.js';
+import { histogram, number } from './values.js';
 
 const textMetrics = [
   metricIds.LENGTH_COUNTS,
@@ -34,9 +34,7 @@ function groupedMetrics(column: ColumnWithRole, selected: SelectedMetrics) {
   const { role, type } = column;
   const text = ['categorical', 'text', 'url', 'path', 'file', 'image'].includes(role);
   const paths = ['path', 'file', 'image'].includes(role);
-  const exactQuantiles = (role === 'numeric' || role === 'timeseries') && usesExactQuantiles(type);
   const candidates = [
-    ...(exactQuantiles ? [metricIds.QUANTILES] : []),
     ...(['categorical', 'text', 'boolean', 'date'].includes(role) ? chiSquareMetrics : []),
     ...(text ? textMetrics : []),
     ...(paths ? pathMetrics : []),
@@ -71,13 +69,6 @@ export async function groupedStatistics(
     const add = (metric: string, value: MetricValue) => {
       if (wanted.has(metric)) emit(metric, [column.name], value);
     };
-    if (wanted.has(metricIds.QUANTILES)) {
-      add(metricIds.QUANTILES, preciseQuantiles(
-        counts,
-        options.quantiles ?? [0.05, 0.25, 0.5, 0.75, 0.95],
-        isDecimalType(column.type),
-      ));
-    }
     const dates = column.role === 'date' ? dateStatistics(counts, total, wanted, options, add) : undefined;
     if (chiSquareMetrics.some((metric) => wanted.has(metric))) {
       const frequencies = dates ? histogram(dates, options, true).counts : [...counts.values()];

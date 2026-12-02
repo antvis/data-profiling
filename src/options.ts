@@ -3,20 +3,16 @@ import * as metricIds from './metrics/dictionary.js';
 import type { ProfileSkip } from './types.js';
 
 export type MetricConfig = string | { id: string; [option: string]: unknown };
-export interface ProfilingOptions {
-  metrics: readonly MetricConfig[];
-  /** Extended mode treats NaN as missing and retains infinity in supported aggregates. */
-  semantics?: 'finite' | 'extended';
-}
 
 export interface ProfileOptions {
   connection: DuckDBConnection;
   /** DuckDB table or view name, optionally qualified. */
   table: string;
   columns?: readonly DuckDBColumn[];
+  /** Defaults to BASIC_METRICS. Pass ALL_METRICS for the full catalog. */
   metrics?: readonly MetricConfig[];
   /** Missingness and number semantics for single-query aggregates. Defaults to extended. */
-  nativeSemantics?: ProfilingOptions['semantics'];
+  nativeSemantics?: 'finite' | 'extended';
   /** Report a skipped single-query aggregate without changing the result array. */
   onSkip?: (skip: ProfileSkip) => void;
   types?: Readonly<Record<string, ProfileRole>>;
@@ -58,7 +54,8 @@ export const profileTypeLabels = {
 type ProfileRole = keyof typeof profileTypeLabels;
 type ColumnRole = ProfileRole | 'unknown';
 export type ColumnWithRole = DuckDBColumn & { role: ColumnRole };
-export type SelectedMetrics = ReadonlyMap<string, MetricConfig>;
+type TopValuesParameters = { limit: number; maxDistinctRatio: number };
+export type SelectedMetrics = ReadonlyMap<string, TopValuesParameters | undefined>;
 
 export function columnRole(
   column: DuckDBColumn,
@@ -210,22 +207,23 @@ export function validateColumnOptions(
 }
 
 export function selectMetrics(
-  configs: readonly MetricConfig[] = metricIds.ALL_METRICS,
+  configs: readonly MetricConfig[] = metricIds.BASIC_METRICS,
 ): SelectedMetrics {
-  const metrics = new Map(
-    configs.map((config) => [typeof config === 'string' ? config : config.id, config]),
-  );
-  for (const [name, config] of metrics) {
-    if (!metricIds.ALL_METRICS.includes(name)) throw new Error(`Unknown metric: ${name}`);
-    if (
-      typeof config !== 'string' &&
-      name !== metricIds.TOP_VALUES &&
-      Object.keys(config).some((key) => key !== 'id')
-    ) {
-      throw new Error(`Unknown option for ${name}`);
+  const lastConfigs = new Map(configs.map((config) => {
+    const value = typeof config === 'string' ? { id: config } : config;
+    return [value?.id, value];
+  }));
+  const selected = new Map<string, TopValuesParameters | undefined>();
+  for (const [id, config] of lastConfigs) {
+    if (!metricIds.ALL_METRICS.includes(id)) throw new Error(`Unknown metric: ${id}`);
+    for (const key of Object.keys(config)) {
+      if (key !== 'id' && (id !== metricIds.TOP_VALUES || !['limit', 'maxDistinctRatio'].includes(key))) {
+        throw new Error(`Unknown option for ${id}: ${key}`);
+      }
     }
+    selected.set(id, id === metricIds.TOP_VALUES ? topValuesParameters(config) : undefined);
   }
-  return metrics;
+  return selected;
 }
 
 export function validateTimeSeriesOptions(
@@ -242,24 +240,7 @@ export function validateTimeSeriesOptions(
   }
 }
 
-export function metricParameters(config: MetricConfig): {
-  id: string;
-  limit?: number;
-  maxDistinctRatio?: number;
-} {
-  const value = typeof config === 'string' ? { id: config } : config;
-  if (!value || !metricIds.ALL_METRICS.includes(value.id))
-    throw new Error(`Unknown metric: ${value?.id}`);
-  for (const name of Object.keys(value)) {
-    if (
-      name !== 'id' &&
-      (value.id !== metricIds.TOP_VALUES ||
-        !['limit', 'maxDistinctRatio'].includes(name))
-    ) {
-      throw new Error(`Unknown option for ${value.id}: ${name}`);
-    }
-  }
-  if (value.id !== metricIds.TOP_VALUES) return { id: value.id };
+function topValuesParameters(value: Record<string, unknown>): TopValuesParameters {
   const limit = value.limit === undefined ? 3 : value.limit;
   const ratio =
     value.maxDistinctRatio === undefined ? 0.5 : value.maxDistinctRatio;
@@ -273,5 +254,5 @@ export function metricParameters(config: MetricConfig): {
   ) {
     throw new Error('top_values.maxDistinctRatio must be between 0 and 1');
   }
-  return { id: value.id, limit, maxDistinctRatio: ratio };
+  return { limit, maxDistinctRatio: ratio };
 }

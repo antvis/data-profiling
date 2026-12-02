@@ -57,10 +57,10 @@ export async function memoryStatistics(
 ) {
   let rows: bigint;
   let sizes: bigint[];
-  if (series.length) {
+  if (deep) {
     rows = BigInt(series[0].values.length);
     sizes = series.map(({ type, values }) =>
-      columnBytes(type, rows, values.some((value) => value == null), deep ? values : undefined),
+      columnBytes(type, rows, values.some((value) => value == null), values),
     );
   } else {
     // Shallow estimates need a null check only for fixed-width integers and booleans.

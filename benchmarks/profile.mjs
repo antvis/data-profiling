@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { ALL_METRICS } from 'data_profiling';
+import { ALL_METRICS, BASIC_METRICS } from 'data_profiling';
 import { readRows } from 'data_profiling/duckdb';
 import { createProfilingPlan } from '../dist/metrics/aggregates.js';
+import { selectMetrics } from '../dist/options.js';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 0, 'row count must be a positive safe integer');
-const defaults = ['row_count', 'null_count', 'distinct_count', 'top_values', 'min', 'max', 'mean'];
 const streaming = [
   'row_count',
   'column_count',
@@ -35,13 +35,13 @@ for (const [name, projection, firstColumn] of [
     await connection.run(`CREATE TABLE input AS SELECT ${projection} FROM range(${rows}) t(i)`);
     const columns = await readRows(connection, "SELECT name, type FROM pragma_table_info('input') ORDER BY cid");
     for (const [mode, metrics] of [
-      ['default', defaults],
-      ['all', ALL_METRICS],
-      ['streaming', streaming],
-      ['sum', ['sum']],
+      ['aggregate_ava', BASIC_METRICS],
+      ['aggregate_catalog', ALL_METRICS],
+      ['aggregate_streaming', streaming],
+      ['aggregate_sum', ['sum']],
     ]) {
       const start = performance.now();
-      const plan = createProfilingPlan('input', columns, { metrics });
+      const plan = createProfilingPlan('input', columns, { metrics: selectMetrics(metrics) });
       const compile_ms = performance.now() - start;
       const preparedAt = performance.now();
       const statement = await connection.prepare(plan.sql);
@@ -91,7 +91,7 @@ const instance = await DuckDBInstance.create(':memory:', { threads: '1', memory_
 const connection = await instance.connect();
 try {
   await connection.run('CREATE VIEW large_input AS SELECT i AS n FROM range(5000000) t(i)');
-  const plan = createProfilingPlan('large_input', [{ name: 'n', type: 'BIGINT' }], { metrics: ['sum'] });
+  const plan = createProfilingPlan('large_input', [{ name: 'n', type: 'BIGINT' }], { metrics: selectMetrics(['sum']) });
   assert.doesNotMatch(plan.sql, /list\(|list_aggregate|data_profiling_/i);
   const started = performance.now();
   assert.deepEqual(plan.decode((await readRows(connection, plan.sql))[0])[0].value, {

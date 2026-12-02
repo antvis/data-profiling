@@ -246,7 +246,7 @@ function gapStatistics(times: readonly IndexValue[], asIndex: IndexFormat, durat
   emit(metricIds.STDDEV_GAP_SAMP, gaps.length > 1 ? duration(Math.sqrt(variance)) : zero);
 }
 
-export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet<string>, options: TimeOptions, emit: Emit) {
+export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet<string>, options: TimeOptions, emit: Emit, sortParsedIndex: boolean) {
   const indexColumn = series.find(({ name }) => name === options.timeIndex);
   const temporal = indexColumn?.role === 'date';
   const index = indexColumn?.values.map((raw) => {
@@ -254,15 +254,19 @@ export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet
       : /^-?\d+$/.test(String(raw)) && !isFloatingPointType(indexColumn.type) && !isDecimalType(indexColumn.type)
         ? BigInt(String(raw)) : Number(raw);
     if (value == null || Number.isNaN(value)) throw new Error('timeIndex must not contain missing values');
+    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('timeIndex must not contain infinite values');
     return value;
   }) ?? [];
+  const order = sortParsedIndex
+    ? index.map((_, i) => i).sort((a, b) => index[a] < index[b] ? -1 : index[a] > index[b] ? 1 : 0)
+    : undefined;
   const usable = series.filter(({ name, role }) => name !== options.timeIndex && numericRole(role));
   const timeSeries = usable.filter(({ role }) => role === 'timeseries');
   const selected = new Set(timeSeries.length ? timeSeries : usable);
   const asIndex = (value: number | bigint): MetricValue => temporal ? timestamp(BigInt(value), temporalKind(indexColumn!.type) === 'timestamptz' ? 'timestamptz' : 'timestamp') : typeof value === 'bigint' ? integer(value) : number(value);
   const duration = (ns: number | bigint | null) => temporal ? scalar('duration', ns === null ? null : typeof ns === 'bigint' ? ns : BigInt(Math.trunc(ns))) : number(ns === null ? null : Number(ns));
   if (indexColumn && Object.keys(metricIds.dictionary.table.timeIndex).some((metric) => wanted.has(metric))) {
-    timeIndexStatistics(index, selected.size, asIndex, duration, (metric, value) => emit(metric, [], value));
+    timeIndexStatistics(order ? order.map((i) => index[i]) : index, selected.size, asIndex, duration, (metric, value) => emit(metric, [], value));
   }
   const monotonic = Object.keys(metricIds.dictionary.column.monotonicity).some((metric) => wanted.has(metric));
   const gapsWanted = Object.keys(metricIds.dictionary.column.timeSeriesGaps).some((metric) => wanted.has(metric));
@@ -277,11 +281,13 @@ export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet
   for (const column of usable) {
     const target = [column.name];
     const present: unknown[] = [], times: (number | bigint)[] = [];
-    column.values.forEach((value, i) => {
-      if (value == null || Number.isNaN(Number(value))) return;
+    for (let row = 0; row < column.values.length; row++) {
+      const i = order?.[row] ?? row;
+      const value = column.values[i];
+      if (value == null || Number.isNaN(Number(value))) continue;
       present.push(value);
       if (indexColumn && gapsWanted) times.push(index[i]!);
-    });
+    }
     const add = (metric: string, value: MetricValue) => emit(metric, target, value);
     if (monotonic) monotonicityStatistics(present, add);
     if (!indexColumn || !selected.has(column)) continue;

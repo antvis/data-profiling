@@ -14,6 +14,7 @@ import {
   type MetricValue,
 } from 'data_profiling';
 import { createProfilingPlan } from '../src/metrics/aggregates.js';
+import { selectMetrics } from '../src/options.js';
 import { columns as fixtureColumns, openFixture } from './fixture.js';
 
 const integer = (value: string): MetricValue => ({ type: 'integer', value });
@@ -21,7 +22,7 @@ const number = (value: number): MetricValue => ({ type: 'number', value });
 const get = (rows: ProfileResult[], metric: string, column?: string) =>
   rows.find((row) => row.metric === metric && (column ? row.columns[0] === column : !row.columns.length))?.value;
 
-test('specified columns are profiled in one native query', async (t) => {
+test('the default profiles specified columns with basic metrics in one native query', async (t) => {
   const c = await openFixture(t);
   let reads = 0;
   const rows = await profile({
@@ -31,7 +32,6 @@ test('specified columns are profiled in one native query', async (t) => {
     },
     table: 'sample',
     columns: [{ name: 'amount', type: 'DOUBLE' }],
-    metrics: BASIC_METRICS,
   });
   assert.equal(reads, 1);
   assert.ok(Object.isFrozen(BASIC_METRICS));
@@ -39,6 +39,9 @@ test('specified columns are profiled in one native query', async (t) => {
   assert.deepEqual(get(rows, 'distinct_count', 'amount'), integer('3'));
   assert.ok(rows.every((row) => !row.columns.length || row.columns[0] === 'amount'));
   assert.ok(rows.every((row) => (BASIC_METRICS as readonly string[]).includes(row.metric)));
+  assert.deepEqual(rows, await profile({
+    connection: c, table: 'sample', columns: [{ name: 'amount', type: 'DOUBLE' }], metrics: BASIC_METRICS,
+  }));
 });
 
 test('profile reads omitted columns from the same DuckDB session', async (t) => {
@@ -66,6 +69,8 @@ test('profile reads omitted columns from the same DuckDB session', async (t) => 
   assert.deepEqual(get(rows, 'declared_type', 'channel'), { type: 'string', value: 'VARCHAR' });
   assert.deepEqual(await profile({ connection, table: 'sample', metrics: [] }), []);
   await assert.rejects(profile({ connection, table: 'sample', metrics: ['unknown'] }), /Unknown metric/);
+  await assert.rejects(profile({ connection, table: 'absent', metrics: [{ id: 'top_values', limit: -1 }] }), /top_values.limit/);
+  await assert.rejects(profile({ connection, table: 'absent', metrics: [null] } as never), /Unknown metric/);
   assert.equal(queries.length, 2);
 });
 
@@ -314,7 +319,7 @@ test('shallow memory estimates use counts without reading raw rows', async (t) =
   const c = await openFixture(t);
   await c.run("CREATE TABLE memory_counts AS SELECT * FROM (VALUES (1::INTEGER, 1::SMALLINT, 'a'), (NULL, 2, 'b')) t(a,b,c)");
   const queries: string[] = [];
-  const rows = await profile({
+  const options: ProfileOptions = {
     connection: {
       run: async () => { throw new Error('Unexpected export'); },
       runAndReadAll: (sql) => { queries.push(sql); return c.runAndReadAll(sql); },
@@ -325,8 +330,9 @@ test('shallow memory estimates use counts without reading raw rows', async (t) =
       { name: 'b', type: 'SMALLINT' },
       { name: 'c', type: 'VARCHAR' },
     ],
-    metrics: ['column_memory_bytes', 'table_memory_bytes', 'mean_row_memory_bytes'],
-  });
+  };
+  const metrics = ['column_memory_bytes', 'table_memory_bytes', 'mean_row_memory_bytes'];
+  const rows = await profile({ ...options, metrics });
   assert.equal(queries.length, 1);
   assert.match(queries[0], /^SELECT count\(\*\)/);
   assert.doesNotMatch(queries[0], /"c"/);
@@ -334,6 +340,44 @@ test('shallow memory estimates use counts without reading raw rows', async (t) =
   assert.deepEqual(get(rows, 'column_memory_bytes', 'b'), integer('136'));
   assert.deepEqual(get(rows, 'table_memory_bytes'), integer('168'));
   assert.deepEqual(get(rows, 'mean_row_memory_bytes'), number(84));
+
+  queries.length = 0;
+  const combined = await profile({ ...options, metrics: [...metrics, 'spearman_rho'] });
+  assert.equal(queries.length, 2);
+  assert.match(queries[0], /"a" AS c0, "b" AS c1/);
+  assert.match(queries[1], /^SELECT count\(\*\)/);
+  assert.doesNotMatch(queries.join('\n'), /"c"/);
+  assert.deepEqual(combined.filter(({ metric }) => metrics.includes(metric)), rows);
+});
+
+test('chi-square p-values handle both underflow tails and preserve subnormal results', async (t) => {
+  const connection = await openFixture(t);
+  await connection.run(`CREATE TABLE chi_tails AS SELECT
+    CASE WHEN i = 0 THEN 'rare' ELSE 'common' END AS extreme,
+    CASE WHEN i = 0 THEN 'rare' WHEN i < 1450 THEN 'common' END AS tiny,
+    (i % 1999)::VARCHAR AS near_uniform FROM range(2000) t(i)`);
+  const rows = await profile({ connection, table: 'chi_tails', metrics: ['row_count', 'chi_squared_p_value'] });
+  assert.deepEqual(get(rows, 'chi_squared_p_value', 'extreme'), number(0));
+  assert.deepEqual(get(rows, 'chi_squared_p_value', 'tiny'), number(2.11858664e-316));
+  assert.deepEqual(get(rows, 'chi_squared_p_value', 'near_uniform'), number(1));
+  assert.deepEqual(get(rows, 'row_count'), integer('2000'));
+});
+
+test('Unicode classifies Extension H ideographs and the Latin-1 Supplement', async (t) => {
+  const connection = await openFixture(t);
+  await connection.run('CREATE TABLE unicode_ranges AS SELECT chr(201552) AS han, chr(233) AS latin');
+  const metrics = ['unicode_category_frequencies', 'unicode_block_frequencies', 'unicode_script_frequencies'];
+  const rows = await profile({ connection, table: 'unicode_ranges', metrics });
+  for (const [column, labels] of [
+    ['han', ['Other Letter', 'CJK Ext H', 'Han']],
+    ['latin', ['Lowercase Letter', 'Latin 1 Sup', 'Latin']],
+  ] as const) {
+    metrics.forEach((metric, i) => {
+      assert.deepEqual(get(rows, metric, column), {
+        type: 'list', value: [{ type: 'object', value: { value: { type: 'string', value: labels[i] }, count: integer('1') } }],
+      });
+    });
+  }
 });
 
 test('profiling supports extended and finite semantics for single-query aggregates', async (t) => {
@@ -440,6 +484,7 @@ test(
     const rows = await profile({
       connection: c,
       table: 'profile_all',
+      metrics: ALL_METRICS,
       timeIndex: 'idx',
       types: { ts: 'timeseries', s: 'text', url: 'url', path: 'path', file: 'file', image: 'image' },
       lags: 5,
@@ -551,7 +596,7 @@ test('profiling classifies complex types and prototype-like column names from th
     { name: 'constructor', type: 'INTEGER[]' },
     { name: '__proto__', type: 'INTEGER' },
     { name: 's', type: 'VARCHAR' },
-  ], { metrics: ['profiling_type', 'declared_type'] });
+  ], { metrics: selectMetrics(['profiling_type', 'declared_type']) });
   assert.doesNotMatch(metadata.sql, /query_table/);
   await c.run('CREATE TABLE profile_constant AS SELECT 1.0 AS n FROM range(5)');
   const constant = await profile({
@@ -636,6 +681,67 @@ test('native histograms merge rounded bin boundaries for large integers without 
       edges: { type: 'list', value: [number(9007199254740992), number(9007199254740994), number(9007199254740996)] },
     },
   });
+});
+
+test('numeric histograms keep finite, increasing edges for extreme ranges and clamp automatic bin counts', async (t) => {
+  const connection = await openFixture(t);
+  await connection.run(`CREATE TABLE outer_bins AS SELECT
+    CASE i WHEN 0 THEN -1e308::DOUBLE WHEN 1 THEN 1e308::DOUBLE END AS extremes,
+    CASE WHEN i < 2 THEN '5e-324'::DOUBLE END AS tiny,
+    CASE WHEN i = 999 THEN 1e9 ELSE (i % 7) * 0.01 END AS outlier
+    FROM range(1000) t(i)`);
+  const rows = await profile({
+    connection, table: 'outer_bins', metrics: ['numeric_histogram', 'chi_squared_p_value'], bins: 0,
+  });
+  for (const [column, observations] of [['extremes', 2], ['tiny', 2], ['outlier', 1000]] as const) {
+    const histogram = get(rows, 'numeric_histogram', column);
+    assert.equal(histogram?.type, 'object');
+    const { counts, edges } = histogram.value;
+    assert.equal(counts.type, 'list');
+    assert.equal(edges.type, 'list');
+    const bounds = edges.value.map(({ value }) => Number(value));
+    assert.ok(bounds.every((bound, i) => Number.isFinite(bound) && (i === 0 || bound > bounds[i - 1])));
+    assert.equal(counts.value.reduce((sum, bin) => sum + Number(bin.value), 0), observations);
+  }
+  assert.deepEqual(get(rows, 'chi_squared_p_value', 'outlier'), number(0));
+  const density = await profile({
+    connection, table: 'outer_bins', columns: [{ name: 'extremes', type: 'DOUBLE' }],
+    metrics: ['numeric_histogram'], bins: 1, density: true,
+  });
+  const histogram = get(density, 'numeric_histogram', 'extremes');
+  assert.equal(histogram?.type, 'object');
+  assert.deepEqual(histogram.value.counts, { type: 'list', value: [number(5e-309)] });
+});
+
+test('64-bit integer quantiles keep out-of-range signed and unsigned values exact', async (t) => {
+  const connection = await openFixture(t);
+  await connection.run(`CREATE TABLE large_quantiles AS SELECT * FROM (VALUES
+    ('-9007199254740995'::BIGINT, '18446744073709551613'::UBIGINT),
+    ('-9007199254740993'::BIGINT, '18446744073709551615'::UBIGINT)) t(signed, unsigned)`);
+  const rows = await profile({ connection, table: 'large_quantiles', metrics: ['quantiles'], quantiles: [0, 0.5, 1] });
+  assert.deepEqual(get(rows, 'quantiles', 'signed'), { type: 'object', value: {
+    '0': integer('-9007199254740995'), '0.5': { type: 'decimal', value: '-9007199254740994.0' }, '1': integer('-9007199254740993'),
+  } });
+  assert.deepEqual(get(rows, 'quantiles', 'unsigned'), { type: 'object', value: {
+    '0': integer('18446744073709551613'), '0.5': { type: 'decimal', value: '18446744073709551614.0' }, '1': integer('18446744073709551615'),
+  } });
+});
+
+test('date strings order time series by parsed time and numeric time indices reject infinity', async (t) => {
+  const connection = await openFixture(t);
+  await connection.run(`CREATE TABLE date_series AS SELECT * FROM (VALUES
+    ('1/2/2026', 2), ('1/10/2026', 10), ('1/3/2026', 3)) t(day, value)`);
+  const options: ProfileOptions = {
+    connection, table: 'date_series', types: { day: 'date' }, timeIndex: 'day',
+    metrics: ['mean_time_index_step', 'is_strictly_increasing'],
+  };
+  const chronological = await profile(options);
+  assert.deepEqual(get(chronological, 'mean_time_index_step'), { type: 'duration', value: { amount: '345600000000000', unit: 'nanosecond' } });
+  assert.deepEqual(get(chronological, 'is_strictly_increasing', 'value'), { type: 'boolean', value: true });
+  const explicit = await profile({ ...options, orderBy: ['day'] });
+  assert.deepEqual(get(explicit, 'is_strictly_increasing', 'value'), { type: 'boolean', value: false });
+  await connection.run(`CREATE TABLE infinite_index AS SELECT * FROM (VALUES (1::DOUBLE), ('Infinity')) t(idx)`);
+  await assert.rejects(profile({ connection, table: 'infinite_index', timeIndex: 'idx', metrics: ['time_index_end'] }), /timeIndex must not contain infinite/);
 });
 
 test('profiling validates requests before I/O and propagates query failures', async (t) => {

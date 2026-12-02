@@ -8,8 +8,8 @@ export { rowStatistics } from './rows.js';
 
 export async function chiSquarePValues(tests: readonly ChiSquareTest[], emit: EmitMetric) {
   if (!tests.length) return;
-  const { igamc } = await import('./probability.js');
+  const { chiSquareSurvival } = await import('./probability.js');
   for (const { column, statistic, dof } of tests) {
-    emit(CHI_SQUARED_P_VALUE, [column], scalar('number', dof === 0 ? NaN : igamc(dof / 2, statistic / 2)));
+    emit(CHI_SQUARED_P_VALUE, [column], scalar('number', chiSquareSurvival(statistic, dof)));
   }
 }

@@ -34,7 +34,7 @@ try {
     ) AS sample(order_id, amount, channel)
   `);
 
-  const results = await profile({ connection, table: 'orders', orderBy: ['order_id'] });
+  const results = await profile({ connection, table: 'orders' });
   await writeFile('orders-report.html', renderReport(results, {
     title: '订单画像',
     language: 'zh-CN',
@@ -53,6 +53,8 @@ try {
 
 `columns`、`metrics`、`types`、`orderBy` 和 `timeIndex` 都作用于这张表或视图。省略 `columns` 时，`profile()` 会从 DuckDB 读取列定义。 [详细配置](./docs/metrics.md#调用与配置)
 
+`profile()` 现在默认计算 `BASIC_METRICS`。需要完整指标目录时传入 `metrics: ALL_METRICS`，也可以按报告需要显式指定指标。
+
 以后需要批量画像或跨表统计时，通过独立入口扩展。
 
 ## 在本机运行站点
@@ -64,4 +66,8 @@ npm --prefix site install
 npm --prefix site run dev
 ```
 
-浏览器把 DuckDB-Wasm 连接传给 `profile()`。运行 `npm --prefix site run full` 可启动本机 Node.js 服务，计算包括文件和图像统计在内的全部指标。
+浏览器把 DuckDB-Wasm 连接传给 `profile()`。
+
+### 本机全量统计
+
+运行 `npm --prefix site run full`，打开[本机体验页](http://127.0.0.1:5174/)。选择「全量统计（本机）」，按数据设置列角色、时间索引和排序列，再点击「重新生成」。上传的数据需要计算文件或图像统计时，用 `npm --prefix site run full -- /路径/到/文件目录` 指定本机引擎可读取的目录。

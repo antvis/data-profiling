@@ -80,7 +80,7 @@ test('tables, prototype-like column names and pairwise targets remain separate',
   assert.match(html, /id="table-1-column-0"/);
   assert.match(html, /<h2>one<\/h2>/);
   assert.match(html, /<h2>two<\/h2>/);
-  assert.match(html, /coefficient negative/);
+  assert.equal((html.match(/class="coefficient negative"/g) ?? []).length, 2);
   assert.match(html, /--strength:0.75/);
   assert.match(html, /Undefined/);
   assert.match(html, /Not supplied/);
@@ -188,7 +188,7 @@ test('table charts display the supplied types, missing rates and pair coefficien
   assert.match(html, /class="size-dot"[^>]*title="200 × 100 · 6"/);
   assert.match(html, /title="duplicate_group_row_count"[\s\S]*?<ol class="value-list"><li><span class="value" title="integer">3/);
   assert.doesNotMatch(html, /Duplicate groups by size|Strongest pairs/);
-  assert.equal((html.match(/--strength:/g) ?? []).length, 3);
+  assert.equal((html.match(/--strength:/g) ?? []).length, 6);
   assert.match(html, /--strength:0.97/);
   assert.match(html, /name="table-0-correlation" open><summary title="auto_correlation">Auto correlation<\/summary>/);
   assert.match(html, /<summary title="custom_pair_score">Custom pair score<\/summary>[\s\S]*?photo \/ other/);

@@ -12,7 +12,7 @@ import {
   validateTableSchema,
   type DuckDBColumn,
 } from '../duckdb.js';
-import { metricParameters, type ProfilingOptions } from '../options.js';
+import type { ProfileOptions, SelectedMetrics } from '../options.js';
 import {
   scalar,
   type MetricValue,
@@ -42,25 +42,13 @@ export interface ProfilingPlan {
 export function createProfilingPlan(
   tableName: string,
   columns: readonly DuckDBColumn[],
-  options: ProfilingOptions,
+  { metrics, semantics }: { metrics: SelectedMetrics; semantics?: ProfileOptions['nativeSemantics'] },
   ...extraAggregateGroups: Readonly<Record<string, string>>[]
 ): ProfilingPlan {
-  if (
-    options.semantics !== undefined &&
-    !['finite', 'extended'].includes(options.semantics)
-  )
-    throw new Error('Unknown profiling semantics');
   validateTableSchema(tableName, columns);
-  // The last configuration wins, including configurations that skip a metric.
-  const metrics = new Map(
-    options.metrics.map((config) => {
-      const metric = metricParameters(config);
-      return [metric.id, metric];
-    }),
-  );
   const source = tableSource(tableName);
   const input = (field: DuckDBColumn) =>
-    options.semantics === 'extended'
+    semantics === 'extended'
       ? nanAsNull(field)
       : quoteIdentifier(field.name);
   const aggregates = new Map<string, string>();
@@ -90,7 +78,7 @@ export function createProfilingPlan(
     });
   };
 
-  for (const { id, limit, maxDistinctRatio } of metrics.values()) {
+  for (const [id, parameters] of metrics) {
     const tableSizeExpression = tableSizeSql(tableName, id);
     if (tableSizeExpression !== undefined) {
       result(id, undefined, aggregate(tableSizeExpression), 'integer');
@@ -107,22 +95,19 @@ export function createProfilingPlan(
       continue;
     }
     const build = columnStatisticsSql[id];
-    if (!build && id !== metricIds.TOP_VALUES) continue;
+    if (!build && !parameters) continue;
     for (const field of columns) {
       const value = input(field);
       const kind = columnKind(field.type);
-      if (
-        id === metricIds.TOP_VALUES &&
-        (kind === 'string' || kind === 'boolean')
-      ) {
-        const top = topValuesSql(source, value, limit!, maxDistinctRatio!);
+      if (parameters && (kind === 'string' || kind === 'boolean')) {
+        const top = topValuesSql(source, value, parameters.limit, parameters.maxDistinctRatio);
         const distinct = aggregate(top.distinct);
         result(
           id,
           field,
           aggregate(top.expression),
           'object',
-          { limit: limit!, maxDistinctRatio: maxDistinctRatio! },
+          parameters,
           distinct,
         );
         continue;
@@ -131,7 +116,7 @@ export function createProfilingPlan(
         value,
         type: field.type,
         kind,
-        extended: options.semantics === 'extended',
+        extended: semantics === 'extended',
       });
       if (statistic) {
         result(id, field, aggregate(statistic.expression), statistic.type);

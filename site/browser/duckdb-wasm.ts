@@ -18,6 +18,10 @@ function arrowValue(value: unknown): unknown {
   if (typeof value === 'bigint') return String(value);
   if (Array.isArray(value)) return value.map(arrowValue);
   if (value !== null && typeof value === 'object') {
+    // Arrow's row iterator preserves fields whose names also exist on the row object.
+    if (Object.prototype.toString.call(value) === '[object Row]') {
+      return Object.fromEntries(Array.from(value as Iterable<[string, unknown]>, ([key, item]) => [key, arrowValue(item)]));
+    }
     const object = value as {
       toArray?: () => Iterable<unknown>;
       toJSON?: () => unknown;

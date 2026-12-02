@@ -17,7 +17,7 @@ const results = await profile({
 
 `BASIC_METRICS` 是只读的原生指标集，对应 AVA 的默认指标 ID。`columns` 可以是 schema 的子集；指标只作用于这些列，表级 `row_count` 仍统计整个数据对象。分区或过滤范围由 AVA 提供的表、视图和事务确定，库不创建额外的数据副本。
 
-基础指标在 DuckDB 内执行。精确不同值数和高频值的计算状态随基数增长。只需要规模、缺失和边界时，可传入更小的指标列表。省略 `metrics` 时，`profile` 使用完整目录。
+基础指标在 DuckDB 内执行。精确不同值数和高频值的计算状态随基数增长。只需要规模、缺失和边界时，可传入更小的指标列表。省略 `metrics` 时，`profile` 使用 `BASIC_METRICS`。需要全量指标时显式传入 `ALL_METRICS`。
 
 ## 明确哪些原生指标产生了结果
 

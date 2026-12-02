@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { profile } from 'data_profiling';
+import { ALL_METRICS, profile } from 'data_profiling';
 import { fileFormatFromName, fileSource, readRows } from 'data_profiling/duckdb';
 
 const siteOrigin = 'https://data-profiling.antv.vision';
@@ -61,7 +61,10 @@ async function profileForm(form, { fileRoot: uploadedFileRoot }) {
     }
     const columns = await readRows(connection, "SELECT name, type FROM pragma_table_info('input') ORDER BY cid");
     if (!columns.length || columns.length > 200) throw new Error('请提供包含 1–200 列的数据。');
-    const results = await profile({ connection, table: 'input', columns, bins, maxBins: 50, types, timeIndex, orderBy, fileRoot });
+    const results = await profile({
+      connection, table: 'input', columns, metrics: ALL_METRICS,
+      bins, maxBins: 50, types, timeIndex, orderBy, fileRoot,
+    });
     return { results };
   } finally {
     connection?.closeSync();

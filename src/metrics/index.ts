@@ -38,7 +38,7 @@ export async function calculateMetrics(context: MetricContext): Promise<ProfileR
   const plan = createProfilingPlan(
     table,
     columns,
-    { metrics: [...metrics.values()], semantics: options.nativeSemantics ?? 'extended' },
+    { metrics, semantics: options.nativeSemantics ?? 'extended' },
     distributionPlan.aggregates,
     pearson.aggregates,
   );
@@ -93,9 +93,6 @@ export async function calculateMetrics(context: MetricContext): Promise<ProfileR
 }
 
 function resultParameters(metric: string, options: ProfileSettings) {
-  if (metric === metricIds.QUANTILES) {
-    return { quantiles: options.quantiles ?? [0.05, 0.25, 0.5, 0.75, 0.95] };
-  }
   if (metric.endsWith('_histogram')) {
     return { bins: options.bins ?? 50, maxBins: options.maxBins ?? 250, density: options.density ?? false };
   }

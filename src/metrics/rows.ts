@@ -1,4 +1,4 @@
-import { columnJsonSql, quoteIdentifier, readRows, tableSource } from '../duckdb.js';
+import { columnJsonSql, columnKind, quoteIdentifier, readRows, tableSource } from '../duckdb.js';
 import type { Series } from './correlations.js';
 import * as metricIds from './dictionary.js';
 import type { EmitMetric, MetricContext } from './index.js';
@@ -40,14 +40,18 @@ export async function rowStatistics(
       for (const { name } of eligible) pairColumns.add(name);
     }
   }
-  const projectMemoryRows = memory && (options.memoryDeep || needsOrder || pairs.length > 0);
-  const projected = projectMemoryRows ? columns : columns.filter(({ name, role }) =>
+  const memoryDeep = options.memoryDeep ?? false;
+  const projected = memory && memoryDeep ? columns : columns.filter(({ name, role }) =>
     pairColumns.has(name) || (needsOrder && (name === options.timeIndex || numeric(role))),
   );
   if (!projected.length && !memory) return;
 
   const source = tableSource(table);
-  const order = needsOrder ? (options.orderBy?.length ? options.orderBy : [options.timeIndex!]) : [];
+  const index = columns.find(({ name }) => name === options.timeIndex);
+  const sortParsedIndex = needsOrder && !options.orderBy?.length && index?.role === 'date' && columnKind(index.type) === 'string';
+  const order = needsOrder && !sortParsedIndex
+    ? (options.orderBy?.length ? options.orderBy : [options.timeIndex!])
+    : [];
   const select = projected.map((column, i) => `${columnJsonSql(column)} AS c${i}`).join(', ');
   const rows = projected.length
     ? await readRows(connection, `SELECT ${select} FROM ${source}${order.length ? ` ORDER BY ${order.map(quoteIdentifier).join(', ')}` : ''}`)
@@ -59,11 +63,11 @@ export async function rowStatistics(
   if (correlation && pairs.length) {
     correlation.correlations(series.filter(({ name }) => pairColumns.has(name)), pairs, emit);
   }
-  if (memory) await memoryStatistics(connection, source, columns, series, options.memoryDeep ?? false, emit);
+  if (memory) await memoryStatistics(connection, source, columns, series, memoryDeep, emit);
   if (needsOrder) {
     const { orderedStatistics } = await import('./time-series.js');
     const wanted = new Set([...monotonicityMetrics, ...(time ? metricIds.timeSeriesMetricIds : [])]
       .filter((metric) => metrics.has(metric)));
-    orderedStatistics(series, wanted, options, emit);
+    orderedStatistics(series, wanted, options, emit, sortParsedIndex);
   }
 }

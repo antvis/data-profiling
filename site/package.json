@@ -10,7 +10,7 @@
     "build": "tsc -p tsconfig.json && vite build --config vite.config.ts",
     "full": "npm run build && node server/full-server.mjs",
     "pretest": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('.test-dist', {recursive: true, force: true})\"",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js tests/full-server.test.mjs"
+    "test": "tsc -p tsconfig.test.json && node --conditions=browser --test .test-dist/tests/*.test.js && node --test tests/full-server.test.mjs"
   },
   "dependencies": {
     "@duckdb/duckdb-wasm": "1.32.0",

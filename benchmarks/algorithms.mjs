@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { profile } from 'data_profiling';
+import { ALL_METRICS, profile } from 'data_profiling';
 
 const rows = Number(process.argv[2] ?? 200000);
 assert.ok(Number.isSafeInteger(rows) && rows > 3);
@@ -18,6 +18,13 @@ try {
     { name: 'text', type: 'VARCHAR' },
   ];
   const report = { rows, threads: 1, memory_limit: '512MB', cases: [] };
+  const ordered = {
+    timeIndex: 'idx',
+    types: { value: 'timeseries', text: 'text' },
+    maxlag: 2,
+    autolag: null,
+    lags: 5,
+  };
   const cases = [
     [
       'native',
@@ -37,8 +44,7 @@ try {
     [
       'algorithms',
       {
-        timeIndex: 'idx',
-        types: { value: 'timeseries', text: 'text' },
+        ...ordered,
         metrics: [
           'row_count',
           'quantiles',
@@ -50,11 +56,9 @@ try {
           'acf',
           'gap_count',
         ],
-        maxlag: 2,
-        autolag: null,
-        lags: 5,
       },
     ],
+    ['full', { ...ordered, metrics: ALL_METRICS }],
   ];
   for (const [name, options] of cases) {
     const run = async () => {
@@ -65,13 +69,17 @@ try {
         type: 'integer',
         value: String(rows),
       });
-      if (name === 'algorithms') {
+      if (name !== 'native') {
         const histogram = results.find((row) => row.metric === 'numeric_histogram' && row.columns[0] === 'value').value;
         assert.equal(histogram.type, 'object');
         assert.equal(
           histogram.value.counts.value.reduce((sum, value) => sum + BigInt(value.value), 0n),
           BigInt(rows)
         );
+      }
+      if (name === 'full') {
+        assert.deepEqual(results.find(({ metric, columns }) => metric === 'value_counts' && columns[0] === 'idx')?.value.value.length, rows);
+        assert.ok(results.some(({ metric }) => metric === 'chi_squared_p_value'));
       }
       return ms;
     };
