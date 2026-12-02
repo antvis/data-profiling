@@ -35,7 +35,7 @@ async function readForm(request) {
   }).formData();
 }
 
-async function profileForm(form, { python, fileRoot: uploadedFileRoot }) {
+async function profileForm(form, { fileRoot: uploadedFileRoot }) {
   const config = form.get('options');
   if (typeof config !== 'string') throw new Error('缺少统计配置。');
   const { bins, types, timeIndex, orderBy } = JSON.parse(config);
@@ -66,7 +66,7 @@ async function profileForm(form, { python, fileRoot: uploadedFileRoot }) {
     }
     const columns = (await connection.runAndReadAll("SELECT name,type FROM pragma_table_info('input')")).getRowObjectsJson();
     if (!columns.length || columns.length > 200) throw new Error('请提供包含 1–200 列的数据。');
-    const results = await profile(connection, 'input', columns, { bins, maxBins: 50, types, timeIndex, orderBy, python, fileRoot });
+    const results = await profile(connection, 'input', columns, { bins, maxBins: 50, types, timeIndex, orderBy, fileRoot });
     const tableData = await collectReportData(connection, 'input', columns, { timeIndex, orderBy });
     return { results, tableData };
   } finally {
@@ -110,11 +110,7 @@ export function createFullProfileHandler(settings = {}) {
       respond(response, 200, await profileForm(form, settings));
     } catch (error) {
       const message = error instanceof Error ? error.message.trim().split(/\r?\n/).at(-1) : '本机画像失败。';
-      respond(response, 400, {
-        error: message?.includes('ModuleNotFoundError') || message?.includes('spawn')
-          ? '本机 Python 或依赖不可用。请安装 python-requirements.txt 中的依赖，并检查 PROFILING_PYTHON。'
-          : message,
-      });
+      respond(response, 400, { error: message });
     } finally {
       running = false;
     }
@@ -131,7 +127,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     plugins: [{
       name: 'local-full-profiling',
       configurePreviewServer(server) {
-        server.middlewares.use('/api/full-profile', createFullProfileHandler({ fileRoot, python: process.env.PROFILING_PYTHON }));
+        server.middlewares.use('/api/full-profile', createFullProfileHandler({ fileRoot }));
       },
     }],
   });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import sharp from 'sharp';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -11,7 +11,6 @@ import { createFullProfileHandler } from '../site/server/full-server.mjs';
 import sampleOptions from '../site/samples/orders-options.json' with { type: 'json' };
 
 const officialSite = 'https://data-profiling.antv.vision';
-const python = process.env.PROFILING_PYTHON;
 
 async function startEngine(t, settings) {
   const server = createServer(createFullProfileHandler(settings));
@@ -48,8 +47,8 @@ test('local engine accepts the official origin and validates request and file bo
   assert.equal((await request(endpoint, {}, oversized)).status, 413);
 });
 
-test('the preset returns all metric IDs using its bundled files', { skip: !python }, async (t) => {
-  const endpoint = await startEngine(t, { python });
+test('the preset returns all metric IDs using its bundled files', async (t) => {
+  const endpoint = await startEngine(t);
   const response = await request(endpoint, sampleOptions);
   const { results, tableData, error } = await response.json();
   assert.equal(response.status, 200, error);
@@ -62,17 +61,24 @@ test('the preset returns all metric IDs using its bundled files', { skip: !pytho
   assert.equal(tableData.plotRows.length, 128);
   assert.equal(tableData.timeIndex.column, '订单编号');
   const exif = results.find(({ metric }) => metric === 'exif_tag_counts');
-  assert.ok(exif.value.value.length > 0);
+  assert.equal(exif.value.value[0].value.value.value, 'ImageDescription');
+  const statistic = (metric, ...columns) => results.find((row) =>
+    row.metric === metric && row.columns.join('/') === columns.join('/')).value.value;
+  assert.ok(Math.abs(statistic('adf_p_value', '处理时长') / 6.522220441968342e-12 - 1) < 1e-8);
+  assert.ok(Math.abs(statistic('phi_k', '订单编号', '处理时长') - 0.14943272776641225) < 1e-5);
+  assert.equal(statistic('phi_k', '渠道', '签收日期原文'), 1);
+  assert.ok(Math.abs(statistic('acf', '处理时长')[2].value.coefficient.value + 0.05671877898231873) < 1e-12);
+  assert.ok(Math.abs(statistic('pacf', '处理时长')[2].value.coefficient.value + 0.5287037585793234) < 1e-12);
 });
 
-test('the full endpoint returns all 149 metrics and confines file reads to the selected directory', { skip: !python }, async (t) => {
+test('the full endpoint returns all 149 metrics and confines file reads to the selected directory', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'full-profile-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const fileRoot = join(root, 'files');
   await mkdir(fileRoot);
   await writeFile(join(fileRoot, 'note.txt'), 'sample');
-  execFileSync(python, ['-c', 'from PIL import Image; import sys; Image.new("RGB", (6, 4), "blue").save(sys.argv[1])', join(fileRoot, 'image.jpg')]);
-  const endpoint = await startEngine(t, { python, fileRoot });
+  await sharp({ create: { width: 6, height: 4, channels: 3, background: 'blue' } }).jpeg().toFile(join(fileRoot, 'image.jpg'));
+  const endpoint = await startEngine(t, { fileRoot });
   const csv = ['idx,n,series,category,flag,day,date_string,text,url,path,file,image'];
   for (let i = 0; i < 96; i++) {
     csv.push([

@@ -2,7 +2,7 @@ import { identifier, kind, tableSource, type ProfileColumn, type ProfilingConnec
 import type { ProfileOptions } from './profile.js';
 import { scalar, type MetricValue, type ProfileResult } from './types.js';
 
-/** Return native results and the remaining chi-square inputs needed by Python. */
+/** Return native results and chi-square inputs for the specialized stage. */
 export async function nativeDistributions(
   connection: ProfilingConnection,
   table: string,
@@ -22,7 +22,7 @@ export async function nativeDistributions(
     completed.get(column)!.add(metric);
   };
   if (requested.has('quantiles')) {
-    // Exact decimal and wide-integer interpolation uses grouped values in Python.
+    // Exact decimal and wide-integer interpolation uses grouped values in Node.js.
     const eligible = numeric.filter((column) => !/^(DECIMAL|NUMERIC|U?HUGEINT|BIGNUM)/i.test(column.type));
     if (eligible.length) {
       const expressions = eligible.map(
@@ -128,7 +128,7 @@ export async function nativeDistributions(
       const statistic = total ? counts.reduce((sum, count) => sum + (Number(count) - expected) ** 2 / expected, 0) : 0;
       if (requested.has('chi_squared_statistic'))
         emit(job.column.name, 'chi_squared_statistic', { type: 'number', value: statistic });
-      // SciPy can compute the p-value from the statistic and degrees of freedom alone.
+      // The specialized stage computes the p-value from the statistic and degrees of freedom alone.
       if (requested.has('chi_squared_p_value')) {
         if (total) chiTests.push({ column: job.column.name, statistic, dof: counts.length - 1 });
         else emit(job.column.name, 'chi_squared_p_value', { type: 'number', value: 0 });

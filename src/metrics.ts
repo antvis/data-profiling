@@ -59,7 +59,7 @@ export const BASIC_METRICS = Object.freeze([
   'row_count', 'null_count', 'distinct_count', 'top_values', 'min', 'max', 'mean',
 ] as const);
 
-/** Families that the full profile arranges into native or Python execution stages. */
+/** Families that the full profile arranges into DuckDB or Node.js execution stages. */
 export const metricFamilies = {
   frequency: [
     'value_counts',

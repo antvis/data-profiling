@@ -29,10 +29,10 @@
 
 ```sh
 npm run build
-PROFILING_PYTHON=.venv/bin/python node examples/anomalies.mjs
+node examples/anomalies.mjs
 ```
 
-Python 环境沿用 `python-requirements.txt`；本实验的日期解析阶段使用 Python。默认输出到 `artifacts/anomaly-experiment/`，也可以将输出目录作为第一个参数传入。脚本断言两份 schema 一致，并检查重复、缺失、日期解析、分布、分组和派生列的关键结果；新实验不修改画像内核。
+日期解析由 Node.js 执行。默认输出到 `artifacts/anomaly-experiment/`，也可以将输出目录作为第一个参数传入。脚本断言两份 schema 一致，并检查重复、缺失、日期解析、分布、分组和派生列的关键结果；新实验不修改画像内核。
 
 运行后生成的主要文件包括：
 

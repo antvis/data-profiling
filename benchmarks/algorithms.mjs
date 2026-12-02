@@ -32,12 +32,9 @@ try {
         ],
       },
     ],
-  ];
-  if (process.env.PROFILING_PYTHON)
-    cases.push([
+    [
       'algorithms',
       {
-        python: process.env.PROFILING_PYTHON,
         timeIndex: 'idx',
         types: { value: 'timeseries', text: 'text' },
         metrics: [
@@ -55,7 +52,8 @@ try {
         autolag: null,
         lags: 5,
       },
-    ]);
+    ],
+  ];
   for (const [name, options] of cases) {
     const run = async () => {
       const start = performance.now();

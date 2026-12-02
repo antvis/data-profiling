@@ -25,20 +25,14 @@ const results = await profile(connection, 'orders', columns, {
 
 Reuse the caller's connection and pass an existing schema directly. `metrics` selects the work to perform; omitting it uses the complete `ALL_METRICS` catalog, and `[]` returns no results. The last configuration for an ID wins. The column list can be a subset; types come from the schema or explicit roles.
 
-`BASIC_METRICS` matches AVA's seven default metric IDs: `row_count`, `null_count`, `distinct_count`, `top_values`, `min`, `max`, `mean`. It uses native SQL without Python or raw-data export. Exact distinct counts and top values still require data-dependent state; select fewer metrics when needed. Neither existing entry point changes its defaults. See the [AVA integration guide](./docs/ava.md) and [consumer-side example](./examples/ava.mjs).
+`BASIC_METRICS` matches AVA's seven default metric IDs: `row_count`, `null_count`, `distinct_count`, `top_values`, `min`, `max`, `mean`. It uses native SQL without reading raw rows. Exact distinct counts and top values still require data-dependent state; select fewer metrics when needed. Neither existing entry point changes its defaults. See the [AVA integration guide](./docs/ava.md) and [consumer-side example](./examples/ava.mjs).
 
-Counts, bounds, sums, variance, lengths, frequencies and ordinary numeric quantiles/histograms run directly in DuckDB. Character analysis, high-precision quantiles, some statistical tests, files and time-series algorithms use an optional Python environment:
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r python-requirements.txt
-```
+DuckDB computes counts, bounds, sums, variance, lengths, frequencies and ordinary numeric quantiles and histograms. Node.js handles specialized analysis such as Unicode, exact quantiles, files, images and time series.
 
 Assign column roles to enable specialized analysis:
 
 ```ts
 const results = await profile(connection, 'events', eventColumns, {
-  python: '.venv/bin/python',
   types: { message: 'text', link: 'url', attachment: 'file',
     picture: 'image', measurement: 'timeseries' },
   timeIndex: 'observed_at',
@@ -121,7 +115,7 @@ The [catalog](./docs/metrics.md) documents structures and options for frequencie
 
 The caller's connection controls native parallelism and memory. Exact distinct counts, complete frequencies and medians require data-dependent state. Select the required metrics to control computation and output costs.
 
-Specialized algorithms export only grouped values or required raw columns through temporary Parquet. Pairwise requests without two eligible columns do not start Python; rank correlations export numeric columns only. Repeated paths share reads within a request. Python workers retain imports for reuse and exit after 30 seconds idle; statistics and file metadata are recalculated on every request. Temporary files are removed on success and failure. Use the caller's transaction for a consistent snapshot across stages.
+Specialized metrics read grouped frequencies or the columns they need through the caller’s connection. Rank correlations read only numeric columns. File metadata and image reads may be reused within a request. Use the caller’s transaction to share a consistent snapshot across stages.
 
 ## Development
 
@@ -141,12 +135,11 @@ Pushes to `main` trigger [GitHub Actions](https://github.com/antvis/data-profili
 
 ### Local full profiling
 
-Install the project dependencies, then set up Python and start the local engine from the repository.
+Install the project dependencies and start the Node.js engine from the repository.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r python-requirements.txt
-PROFILING_PYTHON=.venv/bin/python npm run full:site
+npm install
+npm run full:site
 ```
 
 Open the [local playground](http://127.0.0.1:5174/) or allow the public playground to connect to the local engine when the browser prompts. Select 全量统计（本机）, assign column roles, a time index or a sort column as needed, and regenerate the report. The engine calls `profile()` with the full catalog. The report counts the metric IDs that apply to the data and configuration. Data stays on the device, and the engine listens on loopback.
@@ -165,10 +158,8 @@ npm test
 node examples/node.js
 node examples/profile.mjs
 node examples/ava.mjs
-PROFILING_PYTHON=.venv/bin/python npm test
-node examples/profile.mjs .venv/bin/python
 npm run bench -- 200000
-PROFILING_PYTHON=.venv/bin/python npm run bench:algorithms -- 200000
+npm run bench:algorithms -- 200000
 npm pack
 ```
 
