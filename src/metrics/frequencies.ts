@@ -16,14 +16,12 @@ import type { ColumnWithRole } from '../options.js';
 import { scalar, type MetricValue, type ProfileResult } from '../types.js';
 import * as metricIds from './dictionary.js';
 
-export function topValuesSql(source: string, column: string, limit: number, maxDistinctRatio: number) {
-  const distinct = `count(DISTINCT ${column})`;
+export function topValuesSql(source: string, column: string, limit: number) {
   return {
-    distinct,
-    expression: `CASE WHEN ${distinct} > count(*) * ${maxDistinctRatio} THEN NULL
-      ELSE coalesce(first((SELECT list(struct_pack(value := v, count := n) ORDER BY n DESC, v ASC)
+    distinct: `count(DISTINCT ${column})`,
+    expression: `coalesce(first((SELECT list(struct_pack(value := v, count := n) ORDER BY n DESC, v ASC)
         FROM (SELECT ${column} AS v, count(*) AS n FROM ${source} WHERE ${column} IS NOT NULL
-          GROUP BY ${column} ORDER BY n DESC, v ASC LIMIT ${limit}) AS ranked)), []) END`,
+          GROUP BY ${column} ORDER BY n DESC, v ASC LIMIT ${limit}) AS ranked)), [])`,
   };
 }
 

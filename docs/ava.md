@@ -19,31 +19,14 @@ const results = await profile({
 
 基础指标在 DuckDB 内执行。精确不同值数和高频值的计算状态随基数增长。只需要规模、缺失和边界时，可传入更小的指标列表。省略 `metrics` 时，`profile` 使用 `BASIC_METRICS`。需要全量指标时显式传入 `ALL_METRICS`。
 
-## 明确哪些原生指标产生了结果
-
-```ts
-import { BASIC_METRICS, profile, type ProfileSkip } from 'data_profiling';
-
-const skipped: ProfileSkip[] = [];
-const results = await profile({
-  connection,
-  table: tableName,
-  columns,
-  metrics: BASIC_METRICS,
-  onSkip: (item) => skipped.push(item),
-});
-```
+## 读取指标结果
 
 | 情况 | 表达方式 |
 | --- | --- |
 | 已计算且有值 | `results` 中的带类型值 |
 | 已计算但无定义，例如空列的均值 | `results` 中的 `{ type: 'null', value: null }` |
-| 字段类型不适用，例如文本列的均值 | `skipped` 中的 `unsupported_type` |
-| 高频值因不同值比例超过限制而跳过 | `skipped` 中的 `cardinality_limit` |
-| 未请求的指标 | 不出现在两个列表中 |
-| 参数、传输或执行错误 | 抛错，调用方处理失败；不会转为跳过或零值 |
-
-对于合并到同一条 DuckDB 查询中的指标，`onSkip` 会用该次查询的诊断报告跳过原因。指标值由 `profile` 返回，示例把跳过项存放在 `skipped` 数组中。
+| 字段类型不适用或指标未请求 | 结果中省略该项 |
+| 参数、传输或执行错误 | 抛错，由调用方处理 |
 
 `profile()` 将 SQL `NULL` 和浮点 `NaN` 计为缺失，并在支持的聚合中保留无穷值。[通用统计口径](./metrics.md#通用统计口径)
 
@@ -54,11 +37,9 @@ const results = await profile({
 ```js
 import { profileForAva } from '../examples/ava.mjs';
 
-const { profile, skipped } = await profileForAva(connection, schema);
+const { profile } = await profileForAva(connection, schema);
 await ava.profile({}, () => profile);
 ```
-
-该函数是消费端示例，不是新增的基础库 API。业务接入方负责记录、展示或处理 `skipped`。
 
 示例的 AVA 输出形态是 `{ models: [{ name, metrics, columns }] }`，其中列包含 `name`、`properties.logicalType` 和 `metrics`。AVA 当前允许指标为 JSON 值，因此示例在每项指标中保留完整的 `MetricValue` 对象：大整数和小数保持字符串，日期保持带类型的原生字符串，浮点特殊值保留标签。它不把精确值强制转为 JavaScript Number，也不改变 AVA 自身原生画像的输出形态。需要保留每个指标的计算参数时，调用方应同时保存原始 `ProfileResult`。
 

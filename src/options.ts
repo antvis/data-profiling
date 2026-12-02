@@ -1,8 +1,7 @@
 import { columnKind, type DuckDBColumn, type DuckDBConnection } from './duckdb.js';
 import * as metricIds from './metrics/dictionary.js';
-import type { ProfileSkip } from './types.js';
 
-export type MetricConfig = string | { id: string; [option: string]: unknown };
+export type MetricConfig = string | { id: string; limit?: number; quantiles?: readonly number[] };
 
 export interface ProfileOptions {
   connection: DuckDBConnection;
@@ -11,24 +10,14 @@ export interface ProfileOptions {
   columns?: readonly DuckDBColumn[];
   /** Defaults to BASIC_METRICS. Pass ALL_METRICS for the full catalog. */
   metrics?: readonly MetricConfig[];
-  /** Report a skipped single-query aggregate without changing the result array. */
-  onSkip?: (skip: ProfileSkip) => void;
   types?: Readonly<Record<string, ProfileRole>>;
   timeIndex?: string;
   orderBy?: readonly string[];
   fileRoot?: string;
-  quantiles?: readonly number[];
   bins?: number;
   maxBins?: number;
   /** Limit Pearson correlations to the first eligible numeric columns. */
   maxPearsonColumns?: number;
-  density?: boolean;
-  stopWords?: readonly string[];
-  lags?: number;
-  significance?: number;
-  maxlag?: number;
-  autolag?: 'AIC' | 'BIC' | 't-stat' | null;
-  memoryDeep?: boolean;
 }
 
 export type ProfileSettings = Omit<
@@ -52,8 +41,8 @@ export const profileTypeLabels = {
 type ProfileRole = keyof typeof profileTypeLabels;
 type ColumnRole = ProfileRole | 'unknown';
 export type ColumnWithRole = DuckDBColumn & { role: ColumnRole };
-type TopValuesParameters = { limit: number; maxDistinctRatio: number };
-export type SelectedMetrics = ReadonlyMap<string, TopValuesParameters | undefined>;
+type MetricParameters = { limit: number } | { quantiles: readonly number[] };
+export type SelectedMetrics = ReadonlyMap<string, MetricParameters | undefined>;
 
 export function columnRole(
   column: DuckDBColumn,
@@ -76,29 +65,18 @@ export function assignedType(name: string, options: ProfileSettings) {
 export function validateOptions(options: ProfileSettings): void {
   const optionNames = [
     'metrics',
-    'onSkip',
     'types',
     'timeIndex',
     'orderBy',
     'fileRoot',
-    'quantiles',
     'bins',
     'maxBins',
     'maxPearsonColumns',
-    'density',
-    'stopWords',
-    'lags',
-    'significance',
-    'maxlag',
-    'autolag',
-    'memoryDeep',
   ];
   for (const key of Object.keys(options))
     if (!optionNames.includes(key))
       throw new Error(`Unknown profiling option: ${key}`);
-  if (options.onSkip !== undefined && typeof options.onSkip !== 'function')
-    throw new Error('Invalid onSkip');
-  for (const key of ['metrics', 'quantiles', 'stopWords', 'orderBy'] as const)
+  for (const key of ['metrics', 'orderBy'] as const)
     if (options[key] !== undefined && !Array.isArray(options[key]))
       throw new Error(`Invalid ${key}`);
   for (const key of ['timeIndex', 'fileRoot'] as const)
@@ -110,9 +88,6 @@ export function validateOptions(options: ProfileSettings): void {
   for (const value of Object.values(options.types ?? {}))
     if (!Object.hasOwn(profileTypeLabels, value))
       throw new Error(`Unknown profile type: ${value}`);
-  for (const key of ['density', 'memoryDeep'] as const)
-    if (options[key] !== undefined && typeof options[key] !== 'boolean')
-      throw new Error(`Invalid ${key}`);
   for (const [key, value, min, max] of [
     ['bins', options.bins, 0, 100000],
     ['maxBins', options.maxBins, 1, 100000],
@@ -122,8 +97,6 @@ export function validateOptions(options: ProfileSettings): void {
       0,
       Number.MAX_SAFE_INTEGER,
     ],
-    ['lags', options.lags, 0, 100000],
-    ['maxlag', options.maxlag, 0, 100000],
   ] as const) {
     if (
       value !== undefined &&
@@ -131,32 +104,6 @@ export function validateOptions(options: ProfileSettings): void {
     )
       throw new Error(`Invalid ${key}`);
   }
-  if (
-    options.significance !== undefined &&
-    (!Number.isFinite(options.significance) ||
-      options.significance <= 0 ||
-      options.significance >= 1)
-  )
-    throw new Error('Invalid significance');
-  if (
-    options.quantiles &&
-    (!options.quantiles.length ||
-      options.quantiles.some(
-        (value) => !Number.isFinite(value) || value < 0 || value > 1,
-      ))
-  )
-    throw new Error('Invalid quantiles');
-  if (
-    options.stopWords &&
-    options.stopWords.some((value) => typeof value !== 'string')
-  )
-    throw new Error('Invalid stopWords');
-  if (
-    options.autolag !== undefined &&
-    options.autolag !== null &&
-    !['AIC', 'BIC', 't-stat'].includes(options.autolag)
-  )
-    throw new Error('Invalid autolag');
 }
 
 export function validateColumnOptions(
@@ -205,15 +152,18 @@ export function selectMetrics(
     const value = typeof config === 'string' ? { id: config } : config;
     return [value?.id, value];
   }));
-  const selected = new Map<string, TopValuesParameters | undefined>();
+  const selected = new Map<string, MetricParameters | undefined>();
   for (const [id, config] of lastConfigs) {
     if (!metricIds.ALL_METRICS.includes(id)) throw new Error(`Unknown metric: ${id}`);
+    const option = id === metricIds.TOP_VALUES ? 'limit' : id === metricIds.QUANTILES ? 'quantiles' : undefined;
     for (const key of Object.keys(config)) {
-      if (key !== 'id' && (id !== metricIds.TOP_VALUES || !['limit', 'maxDistinctRatio'].includes(key))) {
+      if (key !== 'id' && key !== option) {
         throw new Error(`Unknown option for ${id}: ${key}`);
       }
     }
-    selected.set(id, id === metricIds.TOP_VALUES ? topValuesParameters(config) : undefined);
+    if (option === 'limit') selected.set(id, { limit: topValuesLimit(config.limit) });
+    else if (option === 'quantiles') selected.set(id, { quantiles: quantilePoints(config.quantiles) });
+    else selected.set(id, undefined);
   }
   return selected;
 }
@@ -232,19 +182,18 @@ export function validateTimeSeriesOptions(
   }
 }
 
-function topValuesParameters(value: Record<string, unknown>): TopValuesParameters {
-  const limit = value.limit === undefined ? 3 : value.limit;
-  const ratio =
-    value.maxDistinctRatio === undefined ? 0.5 : value.maxDistinctRatio;
+function topValuesLimit(value: unknown): number {
+  const limit = value === undefined ? 3 : value;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)
     throw new Error('top_values.limit must be a non-negative safe integer');
-  if (
-    typeof ratio !== 'number' ||
-    !Number.isFinite(ratio) ||
-    ratio < 0 ||
-    ratio > 1
-  ) {
-    throw new Error('top_values.maxDistinctRatio must be between 0 and 1');
+  return limit;
+}
+
+function quantilePoints(value: unknown): readonly number[] {
+  if (value === undefined) return [0.05, 0.25, 0.5, 0.75, 0.95];
+  const points = Array.isArray(value) ? Array.from(value) : [];
+  if (!points.length || points.some((point) => !Number.isFinite(point) || point < 0 || point > 1)) {
+    throw new Error('quantiles.quantiles must be a non-empty array of numbers between 0 and 1');
   }
-  return { limit, maxDistinctRatio: ratio };
+  return points;
 }

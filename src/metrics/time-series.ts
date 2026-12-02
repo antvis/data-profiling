@@ -9,15 +9,8 @@ import { numericRole, type Series } from './correlations.js';
 import { parseDate, timestamp } from './dates.js';
 import { boolean, integer, list, number, object } from './values.js';
 
-interface TimeOptions {
-  timeIndex?: string;
-  lags?: number;
-  significance?: number;
-  maxlag?: number;
-  autolag?: 'AIC' | 'BIC' | 't-stat' | null;
-}
-
 type Emit = (metric: string, columns: string[], value: MetricValue) => void;
+const significance = 0.05;
 const fftSize = (bins: number) => 2 ** Math.max(1, Math.ceil(Math.log2(bins)));
 const mean = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
@@ -103,14 +96,14 @@ function partialAutocorrelations(acf: readonly number[]) {
   return values;
 }
 
-function lagStatistics(values: readonly number[], acf: readonly number[], options: TimeOptions, partial: boolean): MetricValue {
+function lagStatistics(values: readonly number[], acf: readonly number[], partial: boolean): MetricValue {
   if (!values.length) return number(null);
   const lags = acf.length - 1;
   const constant = Number.isFinite(values[0]) && values.every((value) => value === values[0]);
   const coefficients = partial
     ? constant ? [1, ...Array<number>(lags).fill(0)] : partialAutocorrelations(acf)
     : acf;
-  const scale = -ndtri((options.significance ?? 0.05) / 2) / Math.sqrt(values.length);
+  const scale = -ndtri(significance / 2) / Math.sqrt(values.length);
   let bartlett = 1;
   return list(coefficients.map((coefficient, lag) => {
     const width = lag === 0 ? 0 : scale * (partial ? 1 : Math.sqrt(bartlett));
@@ -120,7 +113,7 @@ function lagStatistics(values: readonly number[], acf: readonly number[], option
   }));
 }
 
-function fitAdf(values: readonly number[], differences: readonly number[], lag: number, start: number, term: number | undefined) {
+function fitAdf(values: readonly number[], differences: readonly number[], lag: number, start: number, testUnitRoot = false) {
   const count = differences.length - start, predictors = lag + 2;
   const design = new Matrix(count, predictors);
   const target = Matrix.columnVector(differences.slice(start));
@@ -145,36 +138,27 @@ function fitAdf(values: readonly number[], differences: readonly number[], lag: 
   const residuals = design.mmul(parameters).sub(target).getColumn(0);
   const rss = residuals.reduce((sum, value) => sum + value ** 2, 0);
   let statistic = NaN;
-  if (term !== undefined) {
-    const row = (pinv ?? inverse(upper)).getRow(term);
+  if (testUnitRoot) {
+    const row = (pinv ?? inverse(upper)).getRow(1);
     const variance = row.reduce((sum, value) => sum + value ** 2, 0) * rss / (count - rank);
-    statistic = parameters.get(term, 0) / Math.sqrt(variance);
+    statistic = parameters.get(1, 0) / Math.sqrt(variance);
   }
   return { rss, statistic, count, rank };
 }
 
-function adfProbability(values: readonly number[], options: TimeOptions) {
+function adfProbability(values: readonly number[]) {
   const allowed = Math.floor(values.length / 2) - 2;
-  const maxlag = options.maxlag ?? Math.min(allowed, Math.ceil(12 * (values.length / 100) ** 0.25));
-  if (maxlag < 0 || maxlag > allowed || !values.some((value) => value !== values[0]) || values.some((value) => !Number.isFinite(value))) return null;
+  const maxLag = Math.min(allowed, Math.ceil(12 * (values.length / 100) ** 0.25));
+  if (maxLag < 0 || !values.some((value) => value !== values[0]) || values.some((value) => !Number.isFinite(value))) return null;
   const differences = values.slice(1).map((value, i) => value - values[i]);
-  let lag = maxlag;
-  const autolag = options.autolag === undefined ? 'AIC' : options.autolag;
-  if (autolag === 't-stat') {
-    while (lag > 0) {
-      const { statistic } = fitAdf(values, differences, lag, maxlag, lag + 1);
-      if (Math.abs(statistic) >= 1.6448536269514722) break;
-      lag--;
-    }
-  } else if (autolag) {
-    let best = Infinity;
-    for (let candidate = 0; candidate <= maxlag; candidate++) {
-      const { rss, count, rank } = fitAdf(values, differences, candidate, maxlag, undefined);
-      const score = count * Math.log(rss / count) + (autolag === 'AIC' ? 2 : Math.log(count)) * rank;
-      if (score < best) { best = score; lag = candidate; }
-    }
+  let lag = maxLag;
+  let best = Infinity;
+  for (let candidate = 0; candidate <= maxLag; candidate++) {
+    const { rss, count, rank } = fitAdf(values, differences, candidate, maxLag);
+    const score = count * Math.log(rss / count) + 2 * rank;
+    if (score < best) { best = score; lag = candidate; }
   }
-  const { rss, statistic } = fitAdf(values, differences, lag, lag, 1);
+  const { rss, statistic } = fitAdf(values, differences, lag, lag, true);
   const energy = differences.reduce((sum, value) => sum + value ** 2, 0);
   if (Number.isNaN(statistic) || rss <= 64 * Number.EPSILON ** 2 * energy) return null;
   if (statistic < -18.83) return 0;
@@ -246,8 +230,8 @@ function gapStatistics(times: readonly IndexValue[], asIndex: IndexFormat, durat
   emit(metricIds.STDDEV_GAP_SAMP, gaps.length > 1 ? duration(Math.sqrt(variance)) : zero);
 }
 
-export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet<string>, options: TimeOptions, emit: Emit, sortParsedIndex: boolean) {
-  const indexColumn = series.find(({ name }) => name === options.timeIndex);
+export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet<string>, timeIndex: string | undefined, emit: Emit, sortParsedIndex: boolean) {
+  const indexColumn = series.find(({ name }) => name === timeIndex);
   const temporal = indexColumn?.role === 'date';
   const index = indexColumn?.values.map((raw) => {
     const value = temporal ? parseDate(raw) : raw == null ? null
@@ -260,7 +244,7 @@ export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet
   const order = sortParsedIndex
     ? index.map((_, i) => i).sort((a, b) => index[a] < index[b] ? -1 : index[a] > index[b] ? 1 : 0)
     : undefined;
-  const usable = series.filter(({ name, role }) => name !== options.timeIndex && numericRole(role));
+  const usable = series.filter(({ name, role }) => name !== timeIndex && numericRole(role));
   const timeSeries = usable.filter(({ role }) => role === 'timeseries');
   const selected = new Set(timeSeries.length ? timeSeries : usable);
   const asIndex = (value: number | bigint): MetricValue => temporal ? timestamp(BigInt(value), temporalKind(indexColumn!.type) === 'timestamptz' ? 'timestamptz' : 'timestamp') : typeof value === 'bigint' ? integer(value) : number(value);
@@ -300,15 +284,15 @@ export function orderedStatistics(series: readonly Series[], wanted: ReadonlySet
       emit(metricIds.SEASONAL_PERIODS, target, list(periods.map(number)));
     }
     if (stationarityWanted) {
-      const probability = adfProbability(values, options);
+      const probability = adfProbability(values);
       emit(metricIds.ADF_P_VALUE, target, number(probability));
-      emit(metricIds.IS_STATIONARY, target, boolean(probability === null ? null : probability < (options.significance ?? 0.05) && !periods.length));
+      emit(metricIds.IS_STATIONARY, target, boolean(probability === null ? null : probability < significance && !periods.length));
     }
     if (acfWanted || pacfWanted) {
-      const lags = Math.min(options.lags ?? 100, Math.max(0, Math.floor(values.length / 2) - 1));
+      const lags = Math.min(100, Math.max(0, Math.floor(values.length / 2) - 1));
       const acf = values.length ? autocorrelations(values, lags) : [];
-      if (acfWanted) add(metricIds.ACF, lagStatistics(values, acf, options, false));
-      if (pacfWanted) add(metricIds.PACF, lagStatistics(values, acf, options, true));
+      if (acfWanted) add(metricIds.ACF, lagStatistics(values, acf, false));
+      if (pacfWanted) add(metricIds.PACF, lagStatistics(values, acf, true));
     }
   }
 }

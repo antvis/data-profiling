@@ -19,18 +19,16 @@ export function textLengthStatistics(counts: ReadonlyMap<string, bigint>, wanted
   const lengths = new Map<number, bigint>();
   for (const [value, count] of counts) addCount(lengths, [...value].length, count);
   if (lengthCounts) emit(metricIds.LENGTH_COUNTS, frequencies(lengths, integer, compare, true));
-  if (lengthHistogram) emit(metricIds.LENGTH_HISTOGRAM, histogramValue(histogram(lengths, options), options.density));
+  if (lengthHistogram) emit(metricIds.LENGTH_HISTOGRAM, histogramValue(histogram(lengths, options)));
 }
 
-export async function textStatistics(counts: ReadonlyMap<string, bigint>, wanted: ReadonlySet<string>,
-  options: { stopWords?: readonly string[] }, emit: Emit) {
+export async function textStatistics(counts: ReadonlyMap<string, bigint>, wanted: ReadonlySet<string>, emit: Emit) {
   if (wanted.has(metricIds.WORD_COUNTS)) {
     const words = new Map<string, bigint>();
-    const stop = new Set(options.stopWords?.map((word) => word.toLowerCase()));
     for (const [value, count] of counts) {
       for (const token of value.toLowerCase().match(/[^\p{White_Space}\x1c-\x1f]+/gu) ?? []) {
         const word = token.replace(/^[!-/:-@\[-`{-~]+|[!-/:-@\[-`{-~]+$/g, '');
-        if (!stop.has(word)) addCount(words, word, count);
+        if (word) addCount(words, word, count);
       }
     }
     emit(metricIds.WORD_COUNTS, frequencies(words, string, compare));

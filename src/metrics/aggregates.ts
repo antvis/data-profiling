@@ -12,13 +12,7 @@ import {
   type DuckDBColumn,
 } from '../duckdb.js';
 import type { SelectedMetrics } from '../options.js';
-import {
-  scalar,
-  type MetricValue,
-  type ProfileDiagnostics,
-  type ProfileResult,
-  type ProfileSkip,
-} from '../types.js';
+import { scalar, type MetricValue, type ProfileResult } from '../types.js';
 import { tableMissingnessSql, tableSizeSql } from './table-statistics.js';
 
 interface PlannedMetric {
@@ -34,7 +28,6 @@ export interface ProfilingPlan {
   sql: string;
   metrics: readonly PlannedMetric[];
   decode(row: Record<string, unknown>): ProfileResult[];
-  decodeWithDiagnostics(row: Record<string, unknown>): ProfileDiagnostics;
 }
 
 /** Plan the selected aggregates and decode their result row. */
@@ -48,7 +41,6 @@ export function createProfilingPlan(
   const source = tableSource(tableName);
   const aggregates = new Map<string, string>();
   const planned: PlannedMetric[] = [];
-  const omitted: ProfileSkip[] = [];
   // Multiple metrics can decode the same SQL expression, such as null_count and missing_count.
   const aggregate = (expression: string): string => {
     if (!aggregates.has(expression))
@@ -90,19 +82,20 @@ export function createProfilingPlan(
       continue;
     }
     const build = columnStatisticsSql[id];
-    if (!build && !parameters) continue;
+    const topValues = parameters && 'limit' in parameters ? parameters : undefined;
+    if (!build && !topValues) continue;
     for (const field of columns) {
       const value = nanAsNull(field);
       const kind = columnKind(field.type);
-      if (parameters && (kind === 'string' || kind === 'boolean')) {
-        const top = topValuesSql(source, value, parameters.limit, parameters.maxDistinctRatio);
+      if (topValues && (kind === 'string' || kind === 'boolean')) {
+        const top = topValuesSql(source, value, topValues.limit);
         const distinct = aggregate(top.distinct);
         result(
           id,
           field,
           aggregate(top.expression),
           'object',
-          parameters,
+          topValues,
           distinct,
         );
         continue;
@@ -114,13 +107,6 @@ export function createProfilingPlan(
       });
       if (statistic) {
         result(id, field, aggregate(statistic.expression), statistic.type);
-      } else {
-        omitted.push({
-          table_name: tableName,
-          columns: [field.name],
-          metric: id,
-          reason: 'unsupported_type',
-        });
       }
     }
   }
@@ -142,11 +128,7 @@ export function createProfilingPlan(
       return [alias, type ? temporalTextSql(expression, type) : expression];
     }),
   );
-  const decode = (
-    row: Record<string, unknown>,
-    skipped?: ProfileSkip[],
-  ): ProfileResult[] => {
-    // Missing aliases indicate invalid transport. SQL NULL represents an undefined result or a documented skip.
+  const decode = (row: Record<string, unknown>): ProfileResult[] => {
     const results: ProfileResult[] = [];
     for (const metric of planned) {
       if (!Object.hasOwn(row, metric.alias))
@@ -154,15 +136,6 @@ export function createProfilingPlan(
       const raw = row[metric.alias];
       let value: MetricValue;
       if (metric.metric === metricIds.TOP_VALUES) {
-        if (raw == null) {
-          skipped?.push({
-            table_name: tableName,
-            columns: [metric.column!.name],
-            metric: metric.metric,
-            reason: 'cardinality_limit',
-          });
-          continue;
-        }
         if (!Object.hasOwn(row, metric.distinctAlias!))
           throw new Error('Invalid top_values aggregate');
         value = decodeTopValues(
@@ -191,12 +164,5 @@ export function createProfilingPlan(
     ),
     metrics: planned,
     decode,
-    decodeWithDiagnostics(row) {
-      const skipped = omitted.map((item) => ({
-        ...item,
-        columns: [...item.columns],
-      }));
-      return { results: decode(row, skipped), skipped };
-    },
   };
 }

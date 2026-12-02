@@ -1,5 +1,5 @@
 import { Decimal } from 'decimal.js';
-import { automaticBins, binDensity, histogramEdges, maxAutomaticChiBins } from './histogram.js';
+import { automaticBins, histogramEdges, maxAutomaticChiBins } from './histogram.js';
 import { scalar, type MetricValue } from '../types.js';
 
 export const integer = (value: bigint | string | number) => scalar('integer', value);
@@ -59,7 +59,7 @@ export function preciseQuantiles(counts: ReadonlyMap<string, bigint>, points: re
   })));
 }
 
-export interface HistogramOptions { bins?: number; maxBins?: number; density?: boolean }
+export interface HistogramOptions { bins?: number; maxBins?: number }
 export interface Histogram { counts: bigint[]; edges: number[] }
 
 export function histogram(counts: ReadonlyMap<number, bigint>, options: HistogramOptions, auto = false): Histogram {
@@ -98,10 +98,9 @@ export function histogram(counts: ReadonlyMap<number, bigint>, options: Histogra
   return { counts: frequencies, edges };
 }
 
-export function histogramValue({ counts, edges }: Histogram, density = false, formatEdge: (value: number) => MetricValue = number): MetricValue {
-  const total = density ? Number(counts.reduce((sum, count) => sum + count, 0n)) : 0;
+export function histogramValue({ counts, edges }: Histogram, formatEdge: (value: number) => MetricValue = number): MetricValue {
   return object({
-    counts: list(counts.map((count, i) => density ? number(binDensity(Number(count), total, edges[i], edges[i + 1])) : integer(count))),
+    counts: list(counts.map(integer)),
     edges: list(edges.map(formatEdge)),
   });
 }

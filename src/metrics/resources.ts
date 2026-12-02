@@ -181,7 +181,7 @@ export function resourceStatistics(fileRoot: string | undefined) {
     }
     if (fileMetrics) {
       emit(metricIds.FILE_SIZE_BYTES, list(files));
-      if (wanted.has(metricIds.FILE_SIZE_HISTOGRAM)) emit(metricIds.FILE_SIZE_HISTOGRAM, histogramValue(histogram(sizes, options), options.density));
+      if (wanted.has(metricIds.FILE_SIZE_HISTOGRAM)) emit(metricIds.FILE_SIZE_HISTOGRAM, histogramValue(histogram(sizes, options)));
       for (const date of dates) emit(date.metric, frequencies(date.counts, string, compare));
     }
     if (!imageMetrics) return;

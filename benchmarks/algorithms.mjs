@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { ALL_METRICS, profile } from 'data_profiling';
 
-const rows = Number(process.argv[2] ?? 200000);
+const rows = Number(process.argv[2] ?? 2000);
 assert.ok(Number.isSafeInteger(rows) && rows > 3);
 const instance = await DuckDBInstance.create(':memory:', { threads: '1', memory_limit: '512MB' });
 const connection = await instance.connect();
@@ -21,9 +21,6 @@ try {
   const ordered = {
     timeIndex: 'idx',
     types: { value: 'timeseries', text: 'text' },
-    maxlag: 2,
-    autolag: null,
-    lags: 5,
   };
   const cases = [
     [

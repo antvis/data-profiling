@@ -19,18 +19,6 @@ export interface ProfileResult {
   value: MetricValue;
 }
 
-export interface ProfileSkip {
-  table_name: string;
-  columns: string[];
-  metric: string;
-  reason: 'unsupported_type' | 'cardinality_limit';
-}
-
-export interface ProfileDiagnostics {
-  results: ProfileResult[];
-  skipped: ProfileSkip[];
-}
-
 /** Decode DuckDB scalars without rounding exact values through JavaScript numbers. */
 export function scalar(type: MetricValue['type'], raw: unknown): MetricValue {
   if (raw == null) return { type: 'null', value: null };

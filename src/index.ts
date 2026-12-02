@@ -4,4 +4,4 @@ export { renderReport } from './report/index.js';
 
 export type { MetricConfig, ProfileOptions } from './options.js';
 export type { DuckDBColumn, DuckDBConnection } from './duckdb.js';
-export type { MetricValue, ProfileResult, ProfileSkip } from './types.js';
+export type { MetricValue, ProfileResult } from './types.js';

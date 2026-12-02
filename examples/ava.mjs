@@ -11,7 +11,6 @@ const logicalTypes = {
 /** Consumer-side mapping: AVA owns its connection, schema and profile storage. */
 export async function profileForAva(connection, schema, metrics = BASIC_METRICS) {
   const models = [];
-  const skipped = [];
   for (const model of schema.models) {
     const reference = model.tableReference;
     const table = [reference.catalog, reference.schema, reference.table]
@@ -24,7 +23,6 @@ export async function profileForAva(connection, schema, metrics = BASIC_METRICS)
       table,
       columns,
       metrics: [...metrics, 'profiling_type'],
-      onSkip: (item) => skipped.push(item),
     });
     const forTarget = (name) => results.filter((result) =>
       name === undefined ? result.columns.length === 0 : result.columns.length === 1 && result.columns[0] === name
@@ -41,7 +39,7 @@ export async function profileForAva(connection, schema, metrics = BASIC_METRICS)
       }),
     });
   }
-  return { profile: { models }, skipped };
+  return { profile: { models } };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

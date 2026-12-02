@@ -43,10 +43,7 @@ export async function calculateMetrics(context: MetricContext): Promise<ProfileR
     pearson.aggregates,
   );
   const row = plan.sql ? (await readRows(connection, plan.sql))[0] : {};
-  const { onSkip } = options;
-  const diagnostics = onSkip && plan.decodeWithDiagnostics(row);
-  const aggregates = diagnostics?.results ?? plan.decode(row);
-  for (const skip of diagnostics?.skipped ?? []) onSkip?.(skip);
+  const aggregates = plan.decode(row);
   for (const result of aggregates) {
     if (result.metric !== metricIds.PROFILING_TYPE) continue;
     const assigned = assignedType(result.columns[0], options);
@@ -94,17 +91,16 @@ export async function calculateMetrics(context: MetricContext): Promise<ProfileR
 
 function resultParameters(metric: string, options: ProfileSettings) {
   if (metric.endsWith('_histogram')) {
-    return { bins: options.bins ?? 50, maxBins: options.maxBins ?? 250, density: options.density ?? false };
+    return { bins: options.bins ?? 50, maxBins: options.maxBins ?? 250 };
   }
-  if (metric === metricIds.WORD_COUNTS) return { stopWords: options.stopWords ?? [] };
   if (Object.hasOwn(metricIds.dictionary.table.memory, metric) ||
       Object.hasOwn(metricIds.dictionary.column.memory, metric)) {
-    return { memoryDeep: options.memoryDeep ?? false, backend: 'node' };
+    return { backend: 'node' };
   }
   if (metricIds.timeSeriesMetricIds.includes(metric) ||
       Object.hasOwn(metricIds.dictionary.column.monotonicity, metric)) {
     return Object.fromEntries(
-      (['timeIndex', 'orderBy', 'lags', 'significance', 'autolag', 'maxlag'] as const)
+      (['timeIndex', 'orderBy'] as const)
         .filter((key) => Object.hasOwn(options, key) && options[key] !== undefined)
         .map((key) => [key, options[key]]),
     );

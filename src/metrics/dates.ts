@@ -67,7 +67,7 @@ export function dateStatistics(counts: ReadonlyMap<string, bigint>, total: bigin
   for (const metric of [metricIds.MIN, metricIds.MIN_TIMESTAMP]) emit(metric, timestamp(earliest));
   for (const metric of [metricIds.MAX, metricIds.MAX_TIMESTAMP]) emit(metric, timestamp(latest));
   emit(metricIds.TIME_SPAN, scalar('duration', latest === null || earliest === null ? null : latest - earliest));
-  if (wanted.has(metricIds.DATETIME_HISTOGRAM)) emit(metricIds.DATETIME_HISTOGRAM, histogramValue(histogram(valid, options), options.density,
+  if (wanted.has(metricIds.DATETIME_HISTOGRAM)) emit(metricIds.DATETIME_HISTOGRAM, histogramValue(histogram(valid, options),
     (edge) => timestamp(BigInt(Math.round(edge * 1e6)) * 1000n)));
   return valid;
 }

@@ -40,8 +40,7 @@ export async function rowStatistics(
       for (const { name } of eligible) pairColumns.add(name);
     }
   }
-  const memoryDeep = options.memoryDeep ?? false;
-  const projected = memory && memoryDeep ? columns : columns.filter(({ name, role }) =>
+  const projected = columns.filter(({ name, role }) =>
     pairColumns.has(name) || (needsOrder && (name === options.timeIndex || numeric(role))),
   );
   if (!projected.length && !memory) return;
@@ -63,11 +62,11 @@ export async function rowStatistics(
   if (correlation && pairs.length) {
     correlation.correlations(series.filter(({ name }) => pairColumns.has(name)), pairs, emit);
   }
-  if (memory) await memoryStatistics(connection, source, columns, series, memoryDeep, emit);
+  if (memory) await memoryStatistics(connection, source, columns, emit);
   if (needsOrder) {
     const { orderedStatistics } = await import('./time-series.js');
     const wanted = new Set([...monotonicityMetrics, ...(time ? metricIds.timeSeriesMetricIds : [])]
       .filter((metric) => metrics.has(metric)));
-    orderedStatistics(series, wanted, options, emit, sortParsedIndex);
+    orderedStatistics(series, wanted, options.timeIndex, emit, sortParsedIndex);
   }
 }

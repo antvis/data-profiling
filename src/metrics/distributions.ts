@@ -10,10 +10,10 @@ import {
   type DuckDBColumn,
   type DuckDBConnection,
 } from '../duckdb.js';
-import type { ProfileOptions } from '../options.js';
+import type { ProfileOptions, SelectedMetrics } from '../options.js';
 import { scalar, type MetricValue, type ProfileResult } from '../types.js';
 import { CHI_SQUARED_P_VALUE, CHI_SQUARED_STATISTIC, NUMERIC_HISTOGRAM, QUANTILES, dictionary } from './dictionary.js';
-import { automaticBins, binDensity, histogramEdges, maxAutomaticChiBins } from './histogram.js';
+import { automaticBins, histogramEdges, maxAutomaticChiBins } from './histogram.js';
 
 const chiSquareMetrics = Object.keys(dictionary.column.chiSquare);
 
@@ -38,12 +38,14 @@ export function chiSquareStatistic(counts: readonly (number | string | bigint)[]
 
 export function planDistributions(
   columns: readonly DuckDBColumn[],
-  requested: ReadonlyMap<string, unknown>,
-  options: Pick<ProfileOptions, 'quantiles' | 'bins' | 'maxBins' | 'density'>,
+  requested: SelectedMetrics,
+  options: Pick<ProfileOptions, 'bins' | 'maxBins'>,
 ) {
   const histogram = requested.has(NUMERIC_HISTOGRAM);
   const chi = chiSquareMetrics.some((metric) => requested.has(metric));
-  const quantiles = requested.has(QUANTILES);
+  const quantileParameters = requested.get(QUANTILES);
+  const points = quantileParameters && 'quantiles' in quantileParameters ? quantileParameters.quantiles : [];
+  const quantiles = points.length > 0;
   const numeric = histogram || chi || quantiles
     ? columns.filter(({ type }) => columnKind(type) === 'numeric')
     : [];
@@ -51,7 +53,6 @@ export function planDistributions(
   const quantileColumns = quantiles ? numeric.filter(({ type }) => !usesExactQuantiles(type)) : [];
   const exactQuantileColumns = quantiles ? numeric.filter(({ type }) => usesExactQuantiles(type)) : [];
   const histogramColumns = histogram || chi ? numeric : [];
-  const points = options.quantiles ?? [0.05, 0.25, 0.5, 0.75, 0.95];
   const aggregates: Record<string, string> = {};
   quantileColumns.forEach(({ name, type }, index) => {
     const col = quoteIdentifier(name);
@@ -146,7 +147,6 @@ export async function numericDistributions(
         else emit(job.column.name, CHI_SQUARED_P_VALUE, { type: 'number', value: 0 });
       }
     } else {
-      const total = counts.reduce((sum, count) => sum + Number(count), 0);
       emit(
         job.column.name,
         NUMERIC_HISTOGRAM,
@@ -155,16 +155,12 @@ export async function numericDistributions(
           value: {
             counts: {
               type: 'list',
-              value: counts.map((count, i) =>
-                options.density
-                  ? scalar('number', binDensity(Number(count), total, job.edges[i], job.edges[i + 1]))
-                  : scalar('integer', count)
-              ),
+              value: counts.map((count) => scalar('integer', count)),
             },
             edges: { type: 'list', value: job.edges.map((value) => ({ type: 'number', value })) },
           },
         },
-        { bins: options.bins ?? 50, maxBins: options.maxBins ?? 250, density: options.density ?? false }
+        { bins: options.bins ?? 50, maxBins: options.maxBins ?? 250 }
       );
     }
   }

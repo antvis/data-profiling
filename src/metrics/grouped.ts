@@ -81,7 +81,7 @@ export async function groupedStatistics(
     }
     if (textMetrics.some((metric) => wanted.has(metric))) {
       textLengthStatistics(counts, wanted, options, add);
-      await textStatistics(counts, wanted, options, add);
+      await textStatistics(counts, wanted, add);
     }
     if (column.role === 'url') urlStatistics(counts, wanted, add);
     if (pathMetrics.some((metric) => wanted.has(metric))) pathStatistics(counts, wanted, add);

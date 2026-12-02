@@ -86,7 +86,7 @@ const extended = [
   'missing_count', 'missing_rate', 'missing_cell_rate', 'distinct_count', 'duplicate_count',
   'duplicate_group_count', 'min', 'max', 'mean', 'median', 'stddev_samp', 'skewness',
   'zero_count', 'zero_rate', 'negative_count', 'negative_rate', 'min_length', 'max_length',
-  'quantiles', 'numeric_histogram', 'invalid_date_count', 'invalid_date_rate',
+  { id: 'quantiles', quantiles: [0.5, 0.95, 0.99, 0.999] }, 'numeric_histogram', 'invalid_date_count', 'invalid_date_rate',
   'min_timestamp', 'max_timestamp',
 ];
 const sliceMetrics = [
@@ -114,7 +114,7 @@ try {
       table,
       columns,
       metrics: extended, types: { settlement_date: 'date' },
-      quantiles: [0.5, 0.95, 0.99, 0.999], bins: 20,
+      bins: 20,
     });
     results[table].push(...await profile({
       connection,

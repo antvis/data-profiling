@@ -73,7 +73,7 @@ export async function profileDataset(
     'row_count', 'column_count', 'column_type_counts', 'missing_cell_count', 'missing_cell_rate', 'profiling_type', 'declared_type',
     'observation_count', 'present_count', 'missing_count', 'missing_rate', 'distinct_count',
     'min', 'max', 'mean', 'median', 'stddev_samp',
-    { id: 'top_values', limit: 12, maxDistinctRatio: 1 },
+    { id: 'top_values', limit: 12 },
     'numeric_histogram', 'duplicate_group_count',
   ];
   if (options.mode === 'detailed') {

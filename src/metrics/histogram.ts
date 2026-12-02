@@ -28,9 +28,3 @@ export function histogramEdges(low: number, high: number, bins: number) {
   edges.push(high);
   return edges;
 }
-
-export function binDensity(count: number, total: number, low: number, high: number) {
-  const width = high - low;
-  const share = count / total;
-  return Number.isFinite(width) ? share / width : share / (high / 2 - low / 2) / 2;
-}
