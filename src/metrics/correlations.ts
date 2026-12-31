@@ -19,24 +19,49 @@ export function pairEligible(metric: string, role: string) {
   return categoricalRole(role) || (metric === metricIds.AUTO_CORRELATION && numericRole(role));
 }
 
-function averageRanks(values: readonly number[]) {
-  const sorted = values.map((value, index) => ({ value, index })).sort((a, b) => a.value - b.value);
-  const ranks = Array<number>(values.length);
-  for (let start = 0; start < sorted.length;) {
-    let end = start + 1;
-    while (end < sorted.length && sorted[end].value === sorted[start].value) end++;
-    for (let i = start; i < end; i++) ranks[sorted[i].index] = (start + end + 1) / 2;
-    start = end;
+// Sort each column once. Group zero denotes a missing value. We can reuse the
+// order of the groups across pairs, but their sizes depend on the other column.
+function rankGroups(values: readonly (number | null)[]) {
+  const sorted: number[] = [];
+  for (let i = 0; i < values.length; i++) if (values[i] !== null) sorted.push(i);
+  sorted.sort((a, b) => values[a]! - values[b]!);
+  const ids = new Uint32Array(values.length);
+  let count = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (i === 0 || values[sorted[i]] !== values[sorted[i - 1]]) count++;
+    ids[sorted[i]] = count;
   }
-  return ranks;
+  return { ids, count };
 }
 
-function spearman(a: readonly number[], b: readonly number[]) {
-  const rx = averageRanks(a), ry = averageRanks(b);
-  const mid = (a.length + 1) / 2;
+function averageRanks(counts: Float64Array) {
+  let start = 0;
+  for (let i = 1; i < counts.length; i++) {
+    const end = start + counts[i];
+    counts[i] = (start + end + 1) / 2;
+    start = end;
+  }
+}
+
+type RankGroups = ReturnType<typeof rankGroups>;
+
+function spearman(a: RankGroups, b: RankGroups) {
+  const rx = new Float64Array(a.count + 1), ry = new Float64Array(b.count + 1);
+  let n = 0;
+  for (let i = 0; i < a.ids.length; i++) {
+    const x = a.ids[i], y = b.ids[i];
+    if (!x || !y) continue;
+    rx[x]++;
+    ry[y]++;
+    n++;
+  }
+  averageRanks(rx);
+  averageRanks(ry);
+  const mid = (n + 1) / 2;
   let covariance = 0, xx = 0, yy = 0;
-  for (let i = 0; i < rx.length; i++) {
-    const x = rx[i] - mid, y = ry[i] - mid;
+  for (let i = 0; i < a.ids.length; i++) {
+    if (!a.ids[i] || !b.ids[i]) continue;
+    const x = rx[a.ids[i]] - mid, y = ry[b.ids[i]] - mid;
     covariance += x * y;
     xx += x * x;
     yy += y * y;
@@ -215,22 +240,29 @@ export function correlations(series: readonly Series[], metrics: readonly string
     }
     return number((left + right) / 2);
   };
+  const ranks = new Map<string, RankGroups>();
+  const groups = (name: string) => {
+    if (!ranks.has(name)) ranks.set(name, rankGroups(numeric.get(name)!));
+    return ranks.get(name)!;
+  };
   for (let i = 0; i < series.length; i++) for (let j = i + 1; j < series.length; j++) {
     const a = series[i], b = series[j], pair = [a.name, b.name];
     const av = numeric.get(a.name), bv = numeric.get(b.name);
     const auto = names.has(metricIds.AUTO_CORRELATION) && (av ? distinct.get(a.name)! > 1 : category(a)) && (bv ? distinct.get(b.name)! > 1 : category(b));
     if (av && bv && (names.has(metricIds.SPEARMAN_RHO) || names.has(metricIds.KENDALL_TAU) || auto)) {
-      const x: number[] = [], y: number[] = [];
-      for (let k = 0; k < av.length; k++) {
-        const first = av[k], second = bv[k];
-        if (first !== null && second !== null) { x.push(first); y.push(second); }
-      }
       if (names.has(metricIds.SPEARMAN_RHO) || auto) {
-        const value = number(spearman(x, y));
+        const value = number(spearman(groups(a.name), groups(b.name)));
         if (names.has(metricIds.SPEARMAN_RHO)) emit(metricIds.SPEARMAN_RHO, pair, value);
         if (auto) emit(metricIds.AUTO_CORRELATION, pair, value);
       }
-      if (names.has(metricIds.KENDALL_TAU)) emit(metricIds.KENDALL_TAU, pair, number(kendall(x, y)));
+      if (names.has(metricIds.KENDALL_TAU)) {
+        const x: number[] = [], y: number[] = [];
+        for (let k = 0; k < av.length; k++) {
+          const first = av[k], second = bv[k];
+          if (first !== null && second !== null) { x.push(first); y.push(second); }
+        }
+        emit(metricIds.KENDALL_TAU, pair, number(kendall(x, y)));
+      }
     } else if (auto) {
       emit(metricIds.AUTO_CORRELATION, av || !bv ? pair : [...pair].reverse(), cramers(bin(a, false), bin(b, false)));
     }

@@ -31,6 +31,28 @@ function assertNear(value: ProfileResult['value'], expected: number) {
   assert.ok(Math.abs(value.value - expected) < 1e-10, `Expected ${expected}, got ${value.value}`);
 }
 
+test('Spearman ranks ties within each pair of observed columns', async (t) => {
+  const connection = await setup(t, `
+    CREATE TABLE scores AS SELECT * FROM (VALUES
+      (1, 10, NULL, NULL), (1, 20, 10, 5), (4, NULL, 9, NULL),
+      (7, 30, NULL, 5), (8, NULL, 6, NULL), (10, 40, 4, 5)
+    ) AS scores(a, b, c, d)
+  `);
+  const results = await profile({
+    connection, table: 'scores',
+    metrics: ['spearman_rho', 'auto_correlation', 'kendall_tau'],
+  });
+
+  for (const metric of ['spearman_rho', 'auto_correlation']) {
+    // a paired with b has ranks [1.5, 1.5, 3, 4]. For c only one 1 survives.
+    assertNear(valueOf(results, metric, 'a', 'b'), Math.sqrt(0.9));
+    assertNear(valueOf(results, metric, 'a', 'c'), -1);
+    assertNear(valueOf(results, metric, 'b', 'c'), -1);
+  }
+  assert.deepEqual(valueOf(results, 'spearman_rho', 'a', 'd'), { type: 'number', value: 'NaN' });
+  assertNear(valueOf(results, 'kendall_tau', 'a', 'b'), Math.sqrt(5 / 6));
+});
+
 test('the default profile resolves a qualified table and its columns in the supplied session', async (t) => {
   const connection = await setup(t, `
     CREATE SCHEMA sales;
